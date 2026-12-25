@@ -13,6 +13,8 @@ use indexmap::set::IndexSet as HashSet;
 use autocxx_parser::IncludeCppConfig;
 use syn::{ItemType, Type};
 
+use crate::vendored_bindgen::callbacks::MethodKind;
+
 use crate::{
     conversion::{
         analysis::{
@@ -676,9 +678,19 @@ pub fn memberless_instantiations<P: AnalysisPhase<TypedefAnalysis = TypedefAnaly
                 ..
             } if instantiable.contains(&name.name) => {
                 let template = instantiated_template(None, cpp_definition)?;
+                // Its constructors and destructor are what the directive
+                // claims anyway.
                 parse_callback_results
                     .template_member_functions(&template)
-                    .is_empty()
+                    .iter()
+                    .all(|member| {
+                        matches!(
+                            member.kind,
+                            MethodKind::Constructor
+                                | MethodKind::Destructor
+                                | MethodKind::VirtualDestructor { .. }
+                        )
+                    })
                     .then(|| (name.name.clone(), template))
             }
             _ => None,

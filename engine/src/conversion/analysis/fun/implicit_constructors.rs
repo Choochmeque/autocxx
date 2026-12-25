@@ -7,7 +7,8 @@
 // except according to those terms.
 
 use crate::vendored_bindgen::callbacks::{
-    Explicitness, SpecialMemberKind, Visibility as CppVisibility,
+    Explicitness, InstantiationKind, MethodKind as BindgenMethodKind, OwnObjectReference,
+    SpecialMemberKind, Visibility as CppVisibility,
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::{map::Entry, set::IndexSet as HashSet};
@@ -25,18 +26,23 @@ use crate::{
     conversion::{
         analysis::{
             depth_first::fields_and_bases_first,
-            pod::{describe_instantiation_bases, FieldInfo, PodAnalysis},
+            pod::{describe_instantiation_bases, FieldInfo},
             tdef::{resolve_typedefs, typedef_targets},
         },
-        api::{Api, ApiName},
+        api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
         class_graph::{BaseEdge, BaseNaming, ClassGraph},
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
     },
     known_types::{known_types, KnownTypeConstructorDetails},
+    parse_callbacks::{MemberFunctionTemplate, ParseCallbackResults},
     types::{make_ident, QualifiedName},
 };
+
+mod specialization_members;
+
+use specialization_members::{class_entries, template_declarations, ClassEntries, ClassEntry};
 
 use super::{
     overload_ambiguity::{ParamPassing, ReferenceKind},
@@ -344,6 +350,41 @@ fn describe_field(field: &FieldInfo, ty: Option<&QualifiedName>) -> String {
 }
 
 /// The first type argument of the last segment of `typ`.
+/// The `std::vector` `path` names: itself, or the vector a concrete type
+/// autocxx made for one stands for, as it does for a vector of pointers.
+fn vector_path<'a>(
+    path: &'a syn::TypePath,
+    vector_definitions: &'a HashMap<QualifiedName, syn::TypePath>,
+) -> Option<&'a syn::TypePath> {
+    let name = QualifiedName::from_type_path(path);
+    if StdKind::of_cpp_name(&name) == Some(StdKind::Vector) {
+        Some(path)
+    } else {
+        vector_definitions.get(&name)
+    }
+}
+
+/// Whether C++ copies a `std::vector` element of type `element`: a pointer
+/// always, a vector where its own element is copied, and any other type where
+/// its copy constructor is callable.
+fn vector_element_is_copyable(
+    element: &Type,
+    vector_definitions: &HashMap<QualifiedName, syn::TypePath>,
+    get_items_found: &dyn Fn(&QualifiedName) -> Option<ItemsFound>,
+) -> bool {
+    match element {
+        Type::Ptr(_) => true,
+        Type::Path(path) => match vector_path(path, vector_definitions) {
+            Some(vector) => first_type_argument(vector).is_some_and(|inner| {
+                vector_element_is_copyable(inner, vector_definitions, get_items_found)
+            }),
+            None => get_items_found(&QualifiedName::from_type_path(path))
+                .is_some_and(|found| found.const_copy_constructor.callable_any()),
+        },
+        _ => false,
+    }
+}
+
 fn first_type_argument(typ: &syn::TypePath) -> Option<&Type> {
     match &typ.path.segments.last()?.arguments {
         syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
@@ -399,6 +440,20 @@ fn first_dependency_lacking<const N: usize>(
                 dependency: dependency.clone(),
                 member,
             })
+    })
+}
+
+/// The first of a class's bases or fields which `caller` cannot copy from a
+/// `const` lvalue.
+fn lacks_const_copy(
+    dependencies: &[(String, ItemsFound)],
+    caller: Caller,
+) -> Option<WhyNoSpecialMember> {
+    first_dependency_lacking(dependencies, |items_found| {
+        [(
+            SpecialMemberKind::CopyConstructor,
+            caller.may_call(items_found.const_copy_constructor),
+        )]
     })
 }
 
@@ -757,6 +812,23 @@ fn const_rvalue_construction(facts: &ConstRvalueFacts) -> ConstRvalueConstructio
     }
 }
 
+/// Where a constructor is called from: outside the class, or from a class
+/// deriving from it, which may also call its protected members.
+#[derive(Clone, Copy)]
+enum Caller {
+    Outside,
+    Subclass,
+}
+
+impl Caller {
+    const fn may_call(self, found: SpecialMemberFound) -> bool {
+        match self {
+            Self::Outside => found.callable_any(),
+            Self::Subclass => found.callable_subclass(),
+        }
+    }
+}
+
 /// Whether `T(std::move(t))` certainly compiles outside the class.
 ///
 /// By a move constructor anyone may call. Otherwise a `T(const T&)` binds the
@@ -770,6 +842,15 @@ const fn is_move_constructible(
     copy_serves: bool,
 ) -> bool {
     move_constructor.callable_any() || (!move_declared && copy_serves)
+}
+
+/// The class whose declarations are those of `ty`: the template of a
+/// specialization in `declared_as`, and any other class itself.
+fn declarations_of<'t>(
+    declared_as: &'t HashMap<QualifiedName, &QualifiedName>,
+    ty: &'t QualifiedName,
+) -> &'t QualifiedName {
+    declared_as.get(ty).copied().unwrap_or(ty)
 }
 
 /// Analyzes which constructors are present for each type.
@@ -790,17 +871,10 @@ const fn is_move_constructible(
 /// compiler.
 pub(super) fn find_constructors_present(
     apis: &ApiVec<FnPrePhase1>,
+    parse_callback_results: &ParseCallbackResults,
     instantiable_concrete_types: &HashSet<QualifiedName>,
     virtual_bases_held_twice: &HashMap<QualifiedName, QualifiedName>,
 ) -> HashMap<QualifiedName, ItemsFound> {
-    let ExplicitItems {
-        explicits,
-        const_volatile_copy_constructors,
-        copy_slot_takes_volatile,
-        const_rvalue_constructors,
-        defaults_taking_arguments,
-        deprecated,
-    } = find_explicit_items(apis);
     let enums: HashSet<QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
@@ -808,7 +882,52 @@ pub(super) fn find_constructors_present(
             _ => None,
         })
         .collect();
+    let vector_definitions: HashMap<QualifiedName, syn::TypePath> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                rs_definition: Some(definition),
+                ..
+            } => match &definition.0 {
+                Type::Path(path)
+                    if StdKind::of_cpp_name(&QualifiedName::from_type_path(path))
+                        == Some(StdKind::Vector) =>
+                {
+                    Some((name.name.clone(), path.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let graph = ClassGraph::of(apis);
+    let ClassEntries {
+        entries,
+        specialization_bases,
+        templates,
+    } = class_entries(apis, &graph, parse_callback_results);
+    let ExplicitItems {
+        explicits,
+        const_volatile_copy_constructors,
+        copy_slot_takes_volatile,
+        const_rvalue_constructors,
+        defaults_taking_arguments,
+        default_constructor_templates,
+        own_object_templates,
+        move_slot_takes_const,
+        deprecated,
+    } = find_explicit_items(apis, &templates, parse_callback_results);
+    // A specialization's declarations are its template's, and a member's type
+    // names the specialization.
+    let declared_as: HashMap<QualifiedName, &QualifiedName> = entries
+        .iter()
+        .filter(|entry| entry.specialization)
+        .map(|entry| (entry.name.name.clone(), &entry.declarations))
+        .collect();
+    // What the rules found for the specializations, which only the classes
+    // holding or deriving from one read: none is a type autocxx binds.
+    let mut specializations_found: HashMap<QualifiedName, ItemsFound> = HashMap::new();
 
     // These contain all the classes we've seen so far with the relevant properties on their
     // constructors of each kind. We iterate via [`depth_first`], so analyzing later classes
@@ -848,43 +967,41 @@ pub(super) fn find_constructors_present(
         })
         .collect();
 
-    for api in fields_and_bases_first(apis.iter()) {
-        if let Api::Struct {
+    for entry in fields_and_bases_first(entries.iter()) {
+        if let ClassEntry {
             name,
-            analysis:
-                PodAnalysis {
-                    // `TypeKind::Opaque` belongs here too, even though nothing
-                    // of its fields or bases survived for the C++ rules to run
-                    // over: the explicit declarations are a separate channel
-                    // which opacity leaves alone, and the branch below already
-                    // knows how to work from those alone. Leaving such a type
-                    // out altogether meant `PublicConstructors::default()`,
-                    // which says "no accessible destructor" - and so no
-                    // `impl UniquePtr<T> {}` for cxx to hang `UniquePtrTarget`
-                    // on, while every signature mentioning
-                    // `std::unique_ptr<T>` still said `UniquePtr<T>`.
-                    kind:
-                        kind @ (crate::conversion::api::TypeKind::Abstract
-                        | crate::conversion::api::TypeKind::Pod
-                        | crate::conversion::api::TypeKind::NonPod
-                        | crate::conversion::api::TypeKind::Opaque),
-                    instantiation_bases,
-                    instantiation_base_uses,
-                    field_info,
-                    unconverted_fields,
-                    bitfields,
-                    num_generics: 0usize,
-                    ..
-                },
-            details,
+            declarations,
+            // `TypeKind::Opaque` belongs here too, even though nothing
+            // of its fields or bases survived for the C++ rules to run
+            // over: the explicit declarations are a separate channel
+            // which opacity leaves alone, and the branch below already
+            // knows how to work from those alone. Leaving such a type
+            // out altogether meant `PublicConstructors::default()`,
+            // which says "no accessible destructor" - and so no
+            // `impl UniquePtr<T> {}` for cxx to hang `UniquePtrTarget`
+            // on, while every signature mentioning
+            // `std::unique_ptr<T>` still said `UniquePtr<T>`.
+            kind:
+                kind @ (crate::conversion::api::TypeKind::Abstract
+                | crate::conversion::api::TypeKind::Pod
+                | crate::conversion::api::TypeKind::NonPod
+                | crate::conversion::api::TypeKind::Opaque),
+            instantiation_bases,
+            instantiation_base_uses,
+            field_info,
+            unconverted_fields,
+            bitfields,
+            num_generics: 0usize,
+            has_rvalue_reference_fields,
+            specialization,
             ..
-        } = api
+        } = entry
         {
-            let bases = graph.base_edges(&name.name);
-            let has_unnamed_base = graph.has_unnamed_base(&name.name);
+            let bases = graph.base_edges(declarations);
+            let has_unnamed_base = graph.has_unnamed_base(declarations);
             let find_explicit = |kind: ExplicitKind| -> Option<&ExplicitFound> {
                 explicits.get(&ExplicitType {
-                    ty: name.name.clone(),
+                    ty: declarations.clone(),
                     kind,
                 })
             };
@@ -893,18 +1010,18 @@ pub(super) fn find_constructors_present(
             let const_rvalue_construction_here = |implicit_copy: Option<SpecialMemberFound>| {
                 const_rvalue_construction(&ConstRvalueFacts {
                     declared: const_rvalue_constructors
-                        .get(&name.name)
+                        .get(declarations)
                         .copied()
                         .unwrap_or_default(),
                     declares_another_copy: find_explicit(ExplicitKind::NonConstCopyConstructor)
                         .is_some()
-                        || const_volatile_copy_constructors.contains_key(&name.name),
+                        || const_volatile_copy_constructors.contains_key(declarations),
                     declares_a_move: find_explicit(ExplicitKind::MoveConstructor).is_some()
                         || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some(),
                     takes_nothing_else: bases.is_empty()
                         && !has_unnamed_base
                         && find_explicit(ExplicitKind::OtherConstructor).is_none()
-                        && !defaults_taking_arguments.contains(&name.name),
+                        && !defaults_taking_arguments.contains(declarations),
                     implicit_copy,
                 })
             };
@@ -912,16 +1029,21 @@ pub(super) fn find_constructors_present(
             // holds `T(T&&)` as well.
             let const_move_constructor_here = || {
                 const_rvalue_constructors
-                    .get(&name.name)
+                    .get(declarations)
                     .and_then(|declared| declared.moves)
                     .map(const_move_found)
             };
+            // Whether an rvalue of this class reaches its copy constructor where
+            // it declares no move constructor.
+            let templates_leave_an_rvalue = own_object_templates
+                .leave_an_rvalue_to_the_copy(declarations, IfUnknown::for_class(*specialization));
             // Whether the class's `T(const T&)` is certain to exist and be
             // callable: written out, public and taking `const T&`; or implicit
             // and not deleted, which the rules below decide. A `= default`ed
             // one may be deleted.
             let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
-                !copy_slot_takes_volatile.contains(&name.name)
+                !copy_slot_takes_volatile.contains(declarations)
+                    && templates_leave_an_rvalue
                     && match find_explicit(ExplicitKind::ConstCopyConstructor) {
                         Some(ExplicitFound::UserDefined(CppVisibility::Public)) => true,
                         None => const_copy_constructor.exists_implicit(),
@@ -930,7 +1052,7 @@ pub(super) fn find_constructors_present(
             };
             let is_deprecated = |kind: ExplicitKind| {
                 deprecated.contains(&ExplicitType {
-                    ty: name.name.clone(),
+                    ty: declarations.clone(),
                     kind,
                 })
             };
@@ -992,7 +1114,9 @@ pub(super) fn find_constructors_present(
             // test it in its own right.
             let field_type_name = |field_info: &FieldInfo| -> Option<QualifiedName> {
                 match array_element_type(&field_info.ty) {
-                    Type::Path(ref qn) => Some(QualifiedName::from_type_path(qn)),
+                    Type::Path(ref qn) => Some(QualifiedName::from_type_path(
+                        vector_path(qn, &vector_definitions).unwrap_or(qn),
+                    )),
                     _ => None,
                 }
             };
@@ -1042,10 +1166,18 @@ pub(super) fn find_constructors_present(
             // Default-initialization calls a default constructor the class
             // provides: one it declares, not `= default` on that declaration
             // and not deleted, which alone gives it a value.
+            // A constructor template callable with no arguments is one. One of
+            // a class template which something may constrain is left out, as
+            // the classes holding or deriving from its instantiations claim
+            // only what is known; a class's own is offered, for C++ to check.
+            let default_constructor_template = default_constructor_templates
+                .get(declarations)
+                .filter(|template| !(*specialization && template.may_be_constrained));
             let provides_default_constructor = matches!(
                 find_explicit(ExplicitKind::DefaultConstructor),
                 Some(ExplicitFound::UserDefined(_))
-            );
+            ) || default_constructor_template
+                .is_some_and(|template| template.found().exists() && !template.may_be_constrained);
             // The instantiations among the bases, where `instantiable!` names
             // every one autocxx cannot otherwise name: each has what that
             // directive claims for it, as below.
@@ -1067,6 +1199,30 @@ pub(super) fn find_constructors_present(
                 };
             let claims_every_unnamed_base = !claimed_bases.is_empty()
                 && claimed_bases.len() == instantiation_base_uses.uses.len();
+            // Where no directive does, each implicit instantiation among the
+            // bases is asked about as the specialization it is.
+            let instantiations = specialization_bases
+                .get(&name.name)
+                .map_or(&[][..], Vec::as_slice);
+            let specialization_bases_found: Vec<(String, ItemsFound)> = if claimed_bases.is_empty()
+                && (!graph.has_other_unnamed_base(declarations)
+                    || instantiations.len() == graph.unnamed_base_count(declarations))
+            {
+                instantiations
+                    .iter()
+                    .map_while(|base| {
+                        Some((
+                            base.description.clone(),
+                            specializations_found.get(base.entry.as_ref()?)?.clone(),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let understands_every_unnamed_base = claims_every_unnamed_base
+                || (!instantiations.is_empty()
+                    && specialization_bases_found.len() == instantiations.len());
             // A base is asked about by the class its name finally resolves
             // to, because C++'s rules run over that class and `Alias` in
             // `struct D : Alias {}` is not a class. Fields deliberately do not
@@ -1090,6 +1246,7 @@ pub(super) fn find_constructors_present(
                 .map(|(described, _)| described.clone())
                 .collect();
             bases_items_found.extend(claimed_bases);
+            bases_items_found.extend(specialization_bases_found);
             // What `instantiable!` leaves unclaimed is not something C++ was
             // seen to withhold.
             let unclaimed = |why: Option<WhyNoSpecialMember>| match why {
@@ -1117,21 +1274,25 @@ pub(super) fn find_constructors_present(
                     let Type::Path(vector) = array_element_type(&field.ty) else {
                         return false;
                     };
-                    StdKind::of_cpp_name(&QualifiedName::from_type_path(vector))
-                        == Some(StdKind::Vector)
-                        && first_type_argument(vector)
-                            .and_then(|element| match element {
-                                Type::Path(element) => {
-                                    get_items_found(&QualifiedName::from_type_path(element))
-                                }
-                                _ => None,
-                            })
-                            .is_some_and(|element| {
-                                !element.const_copy_constructor.callable_any()
-                                    && !element.non_const_copy_constructor.callable_any()
-                            })
+                    vector_path(vector, &vector_definitions)
+                        .and_then(first_type_argument)
+                        .and_then(|element| match element {
+                            Type::Path(element) => {
+                                get_items_found(&QualifiedName::from_type_path(element))
+                            }
+                            _ => None,
+                        })
+                        .is_some_and(|element| {
+                            !element.const_copy_constructor.callable_any()
+                                && !element.non_const_copy_constructor.callable_any()
+                        })
                 })
                 .collect();
+            let element_is_copyable = |vector: &syn::TypePath| {
+                first_type_argument(vector).is_some_and(|element| {
+                    vector_element_is_copyable(element, &vector_definitions, &get_items_found)
+                })
+            };
             let fields_items_found: Vec<(String, ItemsFound)> = field_info
                 .iter()
                 .chain(understood_unconverted.iter().copied())
@@ -1142,7 +1303,18 @@ pub(super) fn find_constructors_present(
                             Some(never_copied_or_moved_items_found(name))
                         }
                         TypeKind::Regular | TypeKind::SubclassHolder(_) => {
-                            get_items_found(ty.as_ref()?)
+                            let ty = ty.as_ref()?;
+                            get_items_found(ty).or_else(|| {
+                                // A specialization's members are the
+                                // template's only where it is instantiated
+                                // from the primary template.
+                                matches!(
+                                    field_info.instantiation,
+                                    Some(InstantiationKind::Implicit)
+                                )
+                                .then(|| specializations_found.get(ty).cloned())
+                                .flatten()
+                            })
                         }
                         // A pointer field does not delete the implicit default constructor: it is
                         // simply left uninitialized. bindgen tells pointers and references apart for
@@ -1193,6 +1365,21 @@ pub(super) fn find_constructors_present(
                             why_no_constructors: WhyNoConstructors::default(),
                         }),
                     }?;
+                    // `std::vector` declares `vector(const vector&)` whatever
+                    // the element, and copying one copies each element from a
+                    // `const` lvalue ([container.reqmts]), so a vector member
+                    // is copied exactly where its element type can be.
+                    if let Some(vector) = match array_element_type(&field_info.ty) {
+                        Type::Path(path) => vector_path(path, &vector_definitions),
+                        _ => None,
+                    } {
+                        if element_is_copyable(vector) {
+                            items_found.const_copy_constructor =
+                                SpecialMemberFound::Explicit(CppVisibility::Public);
+                            items_found.const_rvalue_construction =
+                                ConstRvalueConstruction::MayCompile;
+                        }
+                    }
                     // A member with a default member initializer is built by
                     // it, so what its own type can do about being default
                     // constructed is not what C++ asks. Its destructor still
@@ -1220,9 +1407,27 @@ pub(super) fn find_constructors_present(
                         // answer: C++ defines the containing move constructor
                         // as deleted, and a deleted move is what the whole
                         // class then has, however copyable this field is.
+                        // `M(const volatile M&)` binds to no rvalue
+                        // ([dcl.init.ref]/5), and a constructor template may
+                        // bind one more closely than `M(const M&)`. A
+                        // `std::array` is a class of its own, whose implicit
+                        // copy takes `const array&`.
+                        let copy_is_not_picked = !field_info.holds_std_array
+                            && ty.as_ref().is_some_and(|ty| {
+                                let declarations = declarations_of(&declared_as, ty);
+                                copy_slot_takes_volatile.contains(declarations)
+                                    || !own_object_templates.leave_an_rvalue_to_the_copy(
+                                        declarations,
+                                        IfUnknown::for_class(declared_as.contains_key(ty)),
+                                    )
+                            });
                         items_found.move_constructor = items_found
                             .const_move_constructor
-                            .unwrap_or(items_found.const_copy_constructor);
+                            .unwrap_or(if copy_is_not_picked {
+                                SpecialMemberFound::NotPresent
+                            } else {
+                                items_found.const_copy_constructor
+                            });
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
                     }
                     // A `volatile` field is not its type either, and the
@@ -1302,7 +1507,10 @@ pub(super) fn find_constructors_present(
                         let const_volatile_copy = ty
                             .as_ref()
                             .filter(|_| !field_info.holds_std_array)
-                            .and_then(|ty| const_volatile_copy_constructors.get(ty))
+                            .and_then(|ty| {
+                                const_volatile_copy_constructors
+                                    .get(declarations_of(&declared_as, ty))
+                            })
                             .copied()
                             .flatten();
                         items_found.const_copy_constructor = match const_volatile_copy {
@@ -1330,7 +1538,7 @@ pub(super) fn find_constructors_present(
                     Some((description, items_found))
                 })
                 .collect();
-            let has_rvalue_reference_fields = details.has_rvalue_reference_fields;
+            let has_rvalue_reference_fields = *has_rvalue_reference_fields;
             // A reference member is the only field whose stand-in analysis
             // above reports "no default constructor". Explaining it in those
             // terms would name a Rust type the user never wrote, so keep hold
@@ -1418,7 +1626,7 @@ pub(super) fn find_constructors_present(
                 // A base bindgen reported but could not name is missing from
                 // `bases` entirely, so the count below would agree while the
                 // set was short of an ancestor.
-                || (has_unnamed_base && !claims_every_unnamed_base)
+                || (has_unnamed_base && !understands_every_unnamed_base)
                 || named_bases_found != bases.len()
                 || fields_items_found.len() != field_info.len() + understood_unconverted.len()
                 // The `const` rules below read `field_info` alone.
@@ -1535,7 +1743,7 @@ pub(super) fn find_constructors_present(
                         } else if has_unnamed_base {
                             // `generate!` cannot help here either: the base
                             // has no name to give it.
-                            WhyNoSpecialMember::InstantiationBase(instantiation_bases.clone())
+                            WhyNoSpecialMember::InstantiationBase(instantiation_bases.to_vec())
                         } else {
                             WhyNoSpecialMember::DependenciesNotUnderstood(unknown_dependencies(
                                 bases,
@@ -1562,7 +1770,7 @@ pub(super) fn find_constructors_present(
                 log::info!(
                     "Special member functions (explicits only) found for {name:?}: {items_found:?}"
                 );
-                items_found
+                (items_found, false)
             } else {
                 // If no user-declared constructors of any kind are provided for a class type (struct, class, or union),
                 // the compiler will always declare a default constructor as an inline public member of its class.
@@ -1586,7 +1794,7 @@ pub(super) fn find_constructors_present(
                     let have_defaulted = is_defaulted(explicit)
                         || (explicit.is_none()
                             && !explicits.iter().any(|(ExplicitType { ty, kind }, _)| {
-                                ty == &name.name
+                                ty == declarations
                                     && match *kind {
                                         ExplicitKind::DefaultConstructor => false,
                                         ExplicitKind::ConstCopyConstructor => true,
@@ -1650,7 +1858,11 @@ pub(super) fn find_constructors_present(
                             |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
                         )
                     } else {
-                        (found_if_user_defined(explicit), None)
+                        let found = default_constructor_template.map_or_else(
+                            || found_if_user_defined(explicit),
+                            |template| template.found(),
+                        );
+                        (found, None)
                     }
                 };
                 let (default_constructor, why_no_default_constructor) = default_constructor;
@@ -1752,11 +1964,29 @@ pub(super) fn find_constructors_present(
                                 // decides which of the two the class has, and
                                 // how visible each is - not the bases and
                                 // members, which only get to choose for the
-                                // implicitly declared one below.
+                                // implicitly declared one below. But one
+                                // written `T(const T&)` over a base or member
+                                // copied by `M(M&)` is deleted
+                                // ([dcl.fct.def.default]/2).
+                                let no_const_copy = is_defaulted(explicit_const)
+                                    .then(|| {
+                                        lacks_const_copy(&bases_items_found, Caller::Subclass)
+                                            .or_else(|| {
+                                                lacks_const_copy(
+                                                    &fields_items_found,
+                                                    Caller::Outside,
+                                                )
+                                            })
+                                    })
+                                    .flatten();
                                 (
-                                    found_only_if_defaulted(explicit_const),
+                                    if no_const_copy.is_some() {
+                                        SpecialMemberFound::NotPresent
+                                    } else {
+                                        found_only_if_defaulted(explicit_const)
+                                    },
                                     found_only_if_defaulted(explicit_non_const),
-                                    None,
+                                    no_const_copy,
                                 )
                             }
                             None => {
@@ -1808,6 +2038,17 @@ pub(super) fn find_constructors_present(
                     }
                 };
 
+                // A specialization is claimed only what is known, so not what
+                // one of its constructor templates may take instead.
+                let const_copy_constructor = if *specialization
+                    && copy_slot_takes_volatile.contains(declarations)
+                    && !own_object_templates.leave_a_const_lvalue_to_the_copy(declarations)
+                {
+                    SpecialMemberFound::NotPresent
+                } else {
+                    const_copy_constructor
+                };
+
                 // If no user-declared move constructors are provided for a class type (struct, class, or union), and all of the following is true:
                 // there are no user-declared copy constructors;
                 // there are no user-declared copy assignment operators;
@@ -1842,7 +2083,7 @@ pub(super) fn find_constructors_present(
                             || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some()
                             || find_explicit(ExplicitKind::Destructor).is_some());
                     if have_defaulted && !is_defaulted(explicit) && copy_assignment_declared {
-                        if const_copy_constructor.is_deleted() {
+                        if const_copy_constructor.is_deleted() || !templates_leave_an_rvalue {
                             (
                                 SpecialMemberFound::NotPresent,
                                 Some(WhyNoSpecialMember::CopyAssignmentDeclared),
@@ -1896,6 +2137,16 @@ pub(super) fn find_constructors_present(
                     }
                 };
                 let (move_constructor, why_no_move_constructor) = move_constructor;
+                // `T(const T&&)` binds a `T` less closely than `U &&` does.
+                let move_constructor = if *specialization
+                    && move_slot_takes_const.contains(declarations)
+                    && !own_object_templates
+                        .leave_an_rvalue_to_the_copy(declarations, IfUnknown::NotPicked)
+                {
+                    SpecialMemberFound::NotPresent
+                } else {
+                    move_constructor
+                };
 
                 // C++'s definition of a trivial destructor, [class.dtor]: the
                 // class declares none of its own - so ours is `Implicit`, which
@@ -1926,6 +2177,10 @@ pub(super) fn find_constructors_present(
                 // about its value.
                 let default_initialization = match find_explicit(ExplicitKind::DefaultConstructor) {
                     _ if provides_default_constructor => DefaultInitialization::GivesValue,
+                    // A constructor template is deleted or something may constrain it.
+                    _ if default_constructor_template.is_some() => {
+                        DefaultInitialization::LeavesUnset
+                    }
                     None | Some(ExplicitFound::Defaulted(_)) => DefaultInitialization::of_parts(
                         field_info
                             .iter()
@@ -2018,14 +2273,22 @@ pub(super) fn find_constructors_present(
                     constructors_inheritable_from,
                 };
                 log::info!("Special member items found for {name:?}: {items_found:?}");
-                items_found
+                (items_found, true)
             };
-            assert!(
-                all_items_found
-                    .insert(name.name.clone(), items_found)
-                    .is_none(),
-                "Duplicate struct: {name:?}"
-            );
+            let (items_found, rules_ran) = items_found;
+            // A specialization the rules could not run over leaves a class
+            // holding one as it was, with what it does not understand named.
+            let found = if *specialization {
+                rules_ran.then_some(&mut specializations_found)
+            } else {
+                Some(&mut all_items_found)
+            };
+            if let Some(found) = found {
+                assert!(
+                    found.insert(name.name.clone(), items_found).is_none(),
+                    "Duplicate struct: {name:?}"
+                );
+            }
         }
     }
 
@@ -2155,6 +2418,13 @@ impl SourceQualifiers {
 
 /// The qualifiers on the source of a copy or move constructor, where bindgen
 /// wrote it as a reference: `None` for one named through an alias.
+///
+/// bindgen writes a reference as `__bindgen_marker_Reference<P>`, or
+/// `__bindgen_marker_RValueReference<P>`, where `P` is a pointer carrying the
+/// constness of the referent; its volatility is on the pointee, Rust having no
+/// volatile pointer type. Only the source is asked about: C++ still calls
+/// `T(T&&, const int&& = 0)` a move constructor, and reading every parameter
+/// would take the trailing one's constness for the source's.
 fn source_qualifiers(
     inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
     rvalue: bool,
@@ -2487,8 +2757,108 @@ struct ExplicitItems {
     /// The classes whose default constructor has parameters, all of them
     /// with default arguments, so that one argument may be passed to it.
     defaults_taking_arguments: HashSet<QualifiedName>,
+    /// The classes which declare a constructor template callable with no
+    /// arguments, and no other default constructor.
+    default_constructor_templates: HashMap<QualifiedName, DefaultConstructorTemplate>,
+    own_object_templates: OwnObjectTemplates,
+    /// The classes whose [`ExplicitKind::MoveConstructor`] slot holds
+    /// constructors taking a `const` source alone, as `T(const T&&)` does.
+    move_slot_takes_const: HashSet<QualifiedName>,
     /// The members declared `[[deprecated]]`.
     deprecated: HashSet<ExplicitType>,
+}
+
+/// A constructor template each of whose parameters has a default or is a
+/// pack, which makes it a default constructor ([class.default.ctor]/1).
+#[derive(Debug, Clone, Copy)]
+struct DefaultConstructorTemplate {
+    /// What it is declared as. Of more than one, one anyone may call.
+    found: ExplicitFound,
+    /// Whether something nothing here can evaluate, such as a
+    /// `std::enable_if_t`, may take it out of overload resolution, or another
+    /// such template may be picked.
+    may_be_constrained: bool,
+}
+
+impl DefaultConstructorTemplate {
+    /// What the class's default constructor is. bindgen generates nothing for
+    /// a template, so one anyone may call is wrapped as an implicit one is.
+    const fn found(self) -> SpecialMemberFound {
+        match self.found {
+            ExplicitFound::UserDefined(CppVisibility::Public) => SpecialMemberFound::Implicit,
+            ExplicitFound::UserDefined(visibility) => SpecialMemberFound::Explicit(visibility),
+            _ => SpecialMemberFound::NotPresent,
+        }
+    }
+}
+
+/// What to answer where whether overload resolution picks a constructor
+/// template is not known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IfUnknown {
+    /// That the copy constructor is not picked: only what is known is claimed.
+    NotPicked,
+    /// That it is, for C++ to check in what is generated.
+    LeftToCpp,
+}
+
+impl IfUnknown {
+    /// A class template instantiation is claimed only what is known, there
+    /// being nothing in the header to take a wrong claim back with.
+    const fn for_class(is_specialization: bool) -> Self {
+        if is_specialization {
+            Self::NotPicked
+        } else {
+            Self::LeftToCpp
+        }
+    }
+}
+
+/// Which constructor templates may take an object of their own class, by
+/// class.
+///
+/// None is a copy or move constructor ([class.copy.ctor]/5), but each is a
+/// candidate beside those. C++ prefers the constructor which is no template
+/// only where both bind the object equally closely ([over.match.best]/2): for
+/// an rvalue `U &&` binds it more closely than `const T&` or `const T&&`, and
+/// for a `const` lvalue `const U &` more closely than `const volatile T&`.
+#[derive(Debug, Default)]
+struct OwnObjectTemplates {
+    /// Whether every one taking an rvalue certainly takes it and cannot be
+    /// called.
+    for_rvalue: HashMap<QualifiedName, bool>,
+    /// The classes with one which may take a `const` lvalue.
+    for_const_lvalue: HashSet<QualifiedName>,
+}
+
+impl OwnObjectTemplates {
+    fn note(&mut self, ty: &QualifiedName, member: &MemberFunctionTemplate) {
+        let Some(reference) = member.takes_own_object else {
+            return;
+        };
+        self.for_const_lvalue.insert(ty.clone());
+        if matches!(reference, OwnObjectReference::Rvalue) {
+            // A public one may yet fail to compile for the class itself, and a
+            // protected one is there for a derived class.
+            let uncallable = !member.may_be_constrained
+                && (member.is_deleted || matches!(member.visibility, CppVisibility::Private));
+            *self.for_rvalue.entry(ty.clone()).or_insert(true) &= uncallable;
+        }
+    }
+
+    /// Whether an rvalue of `ty` goes to its `T(const T&)`, or to its
+    /// `T(const T&&)`, past the constructor templates.
+    fn leave_an_rvalue_to_the_copy(&self, ty: &QualifiedName, unknown: IfUnknown) -> bool {
+        self.for_rvalue
+            .get(ty)
+            .is_none_or(|uncallable| !uncallable && matches!(unknown, IfUnknown::LeftToCpp))
+    }
+
+    /// Whether a `const` lvalue of `ty` certainly goes to its
+    /// `T(const volatile T&)`.
+    fn leave_a_const_lvalue_to_the_copy(&self, ty: &QualifiedName) -> bool {
+        !self.for_const_lvalue.contains(ty)
+    }
 }
 
 /// A class's declared constructors which take a `const` rvalue of it, kept
@@ -2541,58 +2911,266 @@ fn picked_declaration(
     declared.get(picked).map(|(found, _)| *found)
 }
 
-fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
-    let mut result = HashMap::new();
-    // Each copy and move constructor declared, with the qualifiers of its
-    // source, for the slots which hold more than one.
-    let mut declared_sources: HashMap<
-        ExplicitType,
-        Vec<(ExplicitFound, Option<SourceQualifiers>)>,
-    > = HashMap::new();
-    let mut const_volatile_copy_constructors: HashMap<QualifiedName, Option<ExplicitFound>> =
-        HashMap::new();
-    let mut const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors> =
-        HashMap::new();
-    let mut defaults_taking_arguments = HashSet::new();
-    let mut deprecated = HashSet::new();
-    let mut merge = |ty: QualifiedName,
-                     kind: ExplicitKind,
-                     explicitness: Option<Explicitness>,
-                     cpp_vis: CppVisibility,
-                     is_deprecated: bool| {
-        if is_deprecated {
-            deprecated.insert(ExplicitType {
-                ty: ty.clone(),
-                kind,
-            });
+/// One special member or constructor a class or class template declares.
+struct Declaration {
+    kind: ExplicitKind,
+    found: ExplicitFound,
+    is_deprecated: bool,
+    /// What a copy or move constructor is handed, where that is known.
+    source: Option<SourceQualifiers>,
+    /// Whether it has parameters, which a default constructor may where each
+    /// has a default argument.
+    has_parameters: bool,
+}
+
+/// The [`ExplicitItems`] while the declarations are being collected.
+#[derive(Default)]
+struct Declarations {
+    explicits: HashMap<ExplicitType, ExplicitFound>,
+    /// Each copy and move constructor declared, with the qualifiers of its
+    /// source, for the slots which hold more than one.
+    sources: HashMap<ExplicitType, Vec<(ExplicitFound, Option<SourceQualifiers>)>>,
+    const_volatile_copy_constructors: HashMap<QualifiedName, Option<ExplicitFound>>,
+    const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors>,
+    defaults_taking_arguments: HashSet<QualifiedName>,
+    default_constructor_templates: HashMap<QualifiedName, DefaultConstructorTemplate>,
+    own_object_templates: OwnObjectTemplates,
+    deprecated: HashSet<ExplicitType>,
+}
+
+impl Declarations {
+    /// Notes the constructor templates of the class or class template `ty`.
+    ///
+    /// Each counts as a constructor, which is what keeps C++ from declaring a
+    /// default one ([class.default.ctor]/1), and never as a copy or move
+    /// constructor ([class.copy.ctor]/5).
+    fn note_constructor_templates(&mut self, ty: &QualifiedName, results: &ParseCallbackResults) {
+        for member in results.member_function_templates(ty) {
+            if !matches!(member.kind, BindgenMethodKind::Constructor) {
+                continue;
+            }
+            let found = explicit_found(
+                member.is_deleted.then_some(Explicitness::Deleted),
+                member.visibility,
+            );
+            self.own_object_templates.note(ty, member);
+            self.note(
+                ty,
+                &Declaration {
+                    kind: ExplicitKind::OtherConstructor,
+                    found,
+                    is_deprecated: false,
+                    source: None,
+                    has_parameters: true,
+                },
+            );
+            if member.callable_without_arguments {
+                let template = DefaultConstructorTemplate {
+                    found,
+                    may_be_constrained: member.may_be_constrained,
+                };
+                self.default_constructor_templates
+                    .entry(ty.clone())
+                    .and_modify(|declared| {
+                        if !declared.found().callable_any() {
+                            declared.found = found;
+                        }
+                        declared.may_be_constrained = true;
+                    })
+                    .or_insert(template);
+            }
         }
-        match result.entry(ExplicitType { ty, kind }) {
+    }
+
+    fn note(&mut self, ty: &QualifiedName, declaration: &Declaration) {
+        let Declaration {
+            kind,
+            found,
+            is_deprecated,
+            source,
+            has_parameters,
+        } = *declaration;
+        let slot = || ExplicitType {
+            ty: ty.clone(),
+            kind,
+        };
+        match kind {
+            // The slot conflates the two const-qualified spellings, which is
+            // right for every rule but one: a `volatile` member can only be
+            // copied from a `const volatile T&`, `T(const T&)` binding to no
+            // volatile source. Record which spelling it was.
+            ExplicitKind::ConstCopyConstructor => {
+                if source.is_some_and(|source| source.is_const && source.is_volatile) {
+                    note_declared(
+                        self.const_volatile_copy_constructors
+                            .entry(ty.clone())
+                            .or_default(),
+                        found,
+                    );
+                } else {
+                    let taking_const = self.const_rvalue_constructors.entry(ty.clone());
+                    note_declared(&mut taking_const.or_default().copy, found);
+                }
+                self.sources
+                    .entry(slot())
+                    .or_default()
+                    .push((found, source));
+            }
+            // C++ counts `T(const T&&)` as a move constructor like any other,
+            // so it stays in the same slot and every rule which asks whether
+            // one was declared still sees it. The one question the slot
+            // cannot answer is whether the parameter takes a const source,
+            // which is what a `const` member of this type has to offer, so
+            // record that separately.
+            ExplicitKind::MoveConstructor => {
+                if source.is_some_and(|source| source.is_const) {
+                    let taking_const = self.const_rvalue_constructors.entry(ty.clone());
+                    note_declared(&mut taking_const.or_default().moves, found);
+                }
+                self.sources
+                    .entry(slot())
+                    .or_default()
+                    .push((found, source));
+            }
+            ExplicitKind::DefaultConstructor if has_parameters => {
+                self.defaults_taking_arguments.insert(ty.clone());
+            }
+            _ => (),
+        }
+        if is_deprecated {
+            self.deprecated.insert(slot());
+        }
+        match self.explicits.entry(slot()) {
             Entry::Vacant(entry) => {
-                entry.insert(explicit_found(explicitness, cpp_vis));
+                entry.insert(found);
             }
             Entry::Occupied(mut entry) => {
                 entry.insert(ExplicitFound::Multiple);
             }
         }
+    }
+
+    fn finish(self) -> ExplicitItems {
+        let Self {
+            mut explicits,
+            sources,
+            const_volatile_copy_constructors,
+            const_rvalue_constructors,
+            defaults_taking_arguments,
+            mut default_constructor_templates,
+            own_object_templates,
+            deprecated,
+        } = self;
+        // C++ picks a constructor which is no template ahead of one which is
+        // ([over.match.best]/2).
+        default_constructor_templates.retain(|ty, _| {
+            !explicits.contains_key(&ExplicitType {
+                ty: ty.clone(),
+                kind: ExplicitKind::DefaultConstructor,
+            })
+        });
+        // A slot holding two declarations reads as the one C++ picks, where it
+        // picks one: `T(T&&)` beside `T(const T&&)` is a move constructor, and
+        // `T(const T&)` beside `T(const volatile T&)` the copy constructor.
+        let copy_slot_takes_volatile: HashSet<QualifiedName> = const_volatile_copy_constructors
+            .keys()
+            .filter(|ty| {
+                sources
+                    .get(&ExplicitType {
+                        ty: (*ty).clone(),
+                        kind: ExplicitKind::ConstCopyConstructor,
+                    })
+                    .is_some_and(|declared| declared.len() == 1)
+            })
+            .cloned()
+            .collect();
+        let move_slot_takes_const = sources
+            .iter()
+            .filter(|(slot, declared)| {
+                matches!(slot.kind, ExplicitKind::MoveConstructor)
+                    && !declared
+                        .iter()
+                        .any(|(_, source)| source.is_some_and(|source| !source.is_const))
+            })
+            .map(|(slot, _)| slot.ty.clone())
+            .collect();
+        for (slot, declared) in sources {
+            if declared.len() > 1 {
+                if let Some(found) = picked_declaration(&declared) {
+                    explicits.insert(slot, found);
+                }
+            }
+        }
+        ExplicitItems {
+            explicits,
+            const_volatile_copy_constructors,
+            copy_slot_takes_volatile,
+            const_rvalue_constructors,
+            defaults_taking_arguments,
+            default_constructor_templates,
+            own_object_templates,
+            move_slot_takes_const,
+            deprecated,
+        }
+    }
+}
+
+/// Reads what the classes among `apis` declare from their functions, and what
+/// `templates` declare from bindgen's report, which generates no function for
+/// a class template's members.
+fn find_explicit_items(
+    apis: &ApiVec<FnPrePhase1>,
+    templates: &[QualifiedName],
+    results: &ParseCallbackResults,
+) -> ExplicitItems {
+    let mut declarations = Declarations::default();
+    for template in templates {
+        for declaration in template_declarations(template, results) {
+            declarations.note(template, &declaration);
+        }
+        declarations.note_constructor_templates(template, results);
+    }
+    let of_function = |fun: &FuncToConvert, kind, source| Declaration {
+        kind,
+        found: explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
+        is_deprecated: fun.facts.attributes.is_deprecated(),
+        source,
+        // The receiver comes first.
+        has_parameters: fun.inputs.len() > 1,
     };
     let typedef_targets = typedef_targets(apis);
     for api in apis.iter() {
         match api {
             // An `operator=` taking anything but the class is no special
             // member, and C++'s rules for the others do not ask about it.
-            Api::Struct { name, details, .. } => {
+            Api::Struct {
+                name,
+                analysis,
+                details,
+                ..
+            } => {
+                // A class template's are read above.
+                if analysis.num_generics == 0 {
+                    declarations.note_constructor_templates(&name.name, results);
+                }
                 for operator in &details.assignment_operators {
                     if let Some(kind) =
                         assignment_operator_kind(&operator.inputs, &name.name, |name| {
                             resolve_typedefs(&typedef_targets, name)
                         })
                     {
-                        merge(
-                            name.name.clone(),
-                            kind,
-                            operator.facts.explicitness_for_callers(),
-                            operator.facts.cpp_vis,
-                            false,
+                        declarations.note(
+                            &name.name,
+                            &Declaration {
+                                kind,
+                                found: explicit_found(
+                                    operator.facts.explicitness_for_callers(),
+                                    operator.facts.cpp_vis,
+                                ),
+                                is_deprecated: false,
+                                source: None,
+                                has_parameters: true,
+                            },
                         );
                     }
                 }
@@ -2612,10 +3190,6 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 ..
             } => match method_kind {
                 MethodKind::Constructor { is_default: true } => {
-                    // The receiver comes first.
-                    if fun.inputs.len() > 1 {
-                        defaults_taking_arguments.insert(impl_for.clone());
-                    }
                     Some(ExplicitKind::DefaultConstructor)
                 }
                 MethodKind::Constructor { is_default: false } => {
@@ -2648,13 +3222,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge(
-                    impl_for.clone(),
-                    explicit_kind,
-                    fun.facts.explicitness_for_callers(),
-                    fun.facts.cpp_vis,
-                    fun.facts.attributes.is_deprecated(),
-                );
+                declarations.note(impl_for, &of_function(fun, explicit_kind, None));
             }),
             Api::Function {
                 analysis:
@@ -2665,7 +3233,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 fun,
                 ..
             } => match kind {
-                TraitMethodKind::Destructor => Some(ExplicitKind::Destructor),
+                TraitMethodKind::Destructor => Some((ExplicitKind::Destructor, None)),
                 // Only the const-qualified copy constructors reach us here:
                 // `analyze_foreign_fn` routes the rest to the `FnKind::Method`
                 // arm above, which records them as
@@ -2673,112 +3241,30 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 // "copyable from a const source", which is exactly what the
                 // rule choosing the shape of a containing class's implicit
                 // copy constructor asks about.
-                TraitMethodKind::CopyConstructor => {
-                    declared_sources
-                        .entry(ExplicitType {
-                            ty: impl_for.clone(),
-                            kind: ExplicitKind::ConstCopyConstructor,
-                        })
-                        .or_default()
-                        .push((
-                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
-                            source_qualifiers(&fun.inputs, false),
-                        ));
-                    // The slot conflates the two const-qualified spellings,
-                    // which is right for every rule but one: a `volatile`
-                    // member can only be copied from a `const volatile T&`,
-                    // `T(const T&)` binding to no volatile source. Record which
-                    // spelling it was.
-                    if source_is_const_volatile_reference(&fun.inputs) {
-                        note_declared(
-                            const_volatile_copy_constructors
-                                .entry(impl_for.clone())
-                                .or_default(),
-                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
-                        );
-                    } else {
-                        note_declared(
-                            &mut const_rvalue_constructors
-                                .entry(impl_for.clone())
-                                .or_default()
-                                .copy,
-                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
-                        );
-                    }
-                    Some(ExplicitKind::ConstCopyConstructor)
-                }
-                TraitMethodKind::MoveConstructor => {
-                    declared_sources
-                        .entry(ExplicitType {
-                            ty: impl_for.clone(),
-                            kind: ExplicitKind::MoveConstructor,
-                        })
-                        .or_default()
-                        .push((
-                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
-                            source_qualifiers(&fun.inputs, true),
-                        ));
-                    // C++ counts `T(const T&&)` as a move constructor like any
-                    // other, so it stays in the same slot and every rule which
-                    // asks whether one was declared still sees it. The one
-                    // question the slot cannot answer is whether the parameter
-                    // takes a const source, which is what a `const` member of
-                    // this type has to offer, so record that separately.
-                    if source_is_const_rvalue_reference(&fun.inputs) {
-                        note_declared(
-                            &mut const_rvalue_constructors
-                                .entry(impl_for.clone())
-                                .or_default()
-                                .moves,
-                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
-                        );
-                    }
-                    Some(ExplicitKind::MoveConstructor)
-                }
+                // Only the const-qualified copy constructors reach us here:
+                // `analyze_foreign_fn` routes the rest to the `FnKind::Method`
+                // arm above, which records them as
+                // `ExplicitKind::NonConstCopyConstructor`. So this slot means
+                // "copyable from a const source", which is exactly what the
+                // rule choosing the shape of a containing class's implicit
+                // copy constructor asks about.
+                TraitMethodKind::CopyConstructor => Some((
+                    ExplicitKind::ConstCopyConstructor,
+                    source_qualifiers(&fun.inputs, false),
+                )),
+                TraitMethodKind::MoveConstructor => Some((
+                    ExplicitKind::MoveConstructor,
+                    source_qualifiers(&fun.inputs, true),
+                )),
                 _ => None,
             }
-            .map_or((), |explicit_kind| {
-                merge(
-                    impl_for.clone(),
-                    explicit_kind,
-                    fun.facts.explicitness_for_callers(),
-                    fun.facts.cpp_vis,
-                    fun.facts.attributes.is_deprecated(),
-                );
+            .map_or((), |(explicit_kind, source)| {
+                declarations.note(impl_for, &of_function(fun, explicit_kind, source));
             }),
             _ => (),
         }
     }
-    // A slot holding two declarations reads as the one C++ picks, where it
-    // picks one: `T(T&&)` beside `T(const T&&)` is a move constructor, and
-    // `T(const T&)` beside `T(const volatile T&)` the copy constructor.
-    let copy_slot_takes_volatile: HashSet<QualifiedName> = const_volatile_copy_constructors
-        .keys()
-        .filter(|ty| {
-            declared_sources
-                .get(&ExplicitType {
-                    ty: (*ty).clone(),
-                    kind: ExplicitKind::ConstCopyConstructor,
-                })
-                .is_some_and(|declared| declared.len() == 1)
-        })
-        .cloned()
-        .collect();
-    for (slot, declared) in declared_sources {
-        if declared.len() > 1 {
-            if let Some(found) = picked_declaration(&declared) {
-                result.insert(slot, found);
-            }
-        }
-    }
-    ExplicitItems {
-        explicits: result,
-        const_volatile_copy_constructors,
-        copy_slot_takes_volatile,
-        const_rvalue_constructors,
-        defaults_taking_arguments,
-        deprecated,
-    }
+    declarations.finish()
 }
 
 /// Which of the three assignment-operator slots a declared `operator=` of
@@ -2826,56 +3312,6 @@ fn assignment_operator_kind(
         });
     }
     names_class(ty).then_some(ExplicitKind::ConstCopyAssignmentOperator)
-}
-
-/// Whether the object a constructor moves *from* is a `const T&&`.
-///
-/// bindgen writes an rvalue reference as `__bindgen_marker_RValueReference<P>`
-/// where `P` is a pointer, and the pointer carries the constness of what C++
-/// referred to - the same signal `analyze_foreign_fn` splits the copy
-/// constructors on. Only the source is asked about: C++ still calls
-/// `T(T&&, const int&& = 0)` a move constructor, and reading every parameter
-/// would take the trailing one's constness for the source's.
-fn source_is_const_rvalue_reference(
-    inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
-) -> bool {
-    // bindgen puts the receiver first and the source immediately after it.
-    match inputs.iter().nth(1).map(|input| &input.0) {
-        Some(syn::FnArg::Typed(PatType { ty, .. }, ..)) => match ty.as_ref() {
-            Type::Path(typ) => {
-                matches!(unwrap_reference(typ, true), Some(ptr) if !ptr_is_mut(&ptr.mutability))
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// Whether the object a copy constructor copies *from* is a `const volatile
-/// T&`.
-///
-/// Only that spelling can copy a `volatile` member: the member's own
-/// qualifier is part of the source's type, and neither `const T&` nor `T&`
-/// binds to a `volatile` glvalue. [class.copy.ctor]/7 names it alongside
-/// `const T&` when deciding the shape of a containing class's implicit copy
-/// constructor, which is why the two cannot be left conflated.
-///
-/// bindgen writes a reference as `__bindgen_marker_Reference<P>` where `P` is
-/// a pointer carrying the constness of the referent; the referent's
-/// volatility is on the pointee, Rust having no volatile pointer type. Only
-/// the source is asked about, as in [`source_is_const_rvalue_reference`].
-fn source_is_const_volatile_reference(
-    inputs: &syn::punctuated::Punctuated<crate::minisyn::FnArg, syn::token::Comma>,
-) -> bool {
-    // bindgen puts the receiver first and the source immediately after it.
-    match inputs.iter().nth(1).map(|input| &input.0) {
-        Some(syn::FnArg::Typed(PatType { ty, .. }, ..)) => match ty.as_ref() {
-            Type::Path(typ) => matches!(unwrap_reference(typ, false), Some(ptr)
-                if !ptr_is_mut(&ptr.mutability) && is_volatile_qualified(&ptr.elem)),
-            _ => false,
-        },
-        _ => false,
-    }
 }
 
 /// Returns the information for a given known type.

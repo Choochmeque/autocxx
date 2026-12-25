@@ -461,6 +461,13 @@ impl ClassGraph {
             .map_or(&[], |node| node.unnamed.instantiations.as_slice())
     }
 
+    /// How many direct bases of `class` bindgen reported and could not name,
+    /// instantiations included.
+    #[must_use]
+    pub fn unnamed_base_count(&self, class: &QualifiedName) -> usize {
+        self.classes.get(class).map_or(0, |node| node.unnamed.count)
+    }
+
     /// Whether `class` has a base bindgen could not name which is no class
     /// template instantiation either.
     #[must_use]

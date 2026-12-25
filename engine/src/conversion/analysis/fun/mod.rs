@@ -10038,6 +10038,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let all_items_found = find_constructors_present(
             &apis,
+            self.parse_callback_results,
             &self.instantiable_concrete_types,
             &virtual_bases_held_twice,
         );
