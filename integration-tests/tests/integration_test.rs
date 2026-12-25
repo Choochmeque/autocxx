@@ -47530,31 +47530,89 @@ fn test_function_named_with_two_underscores_in_a_namespace_is_noted_forced() {
 
 /// bindgen gives a namespace `__` the module name it gives a namespace `_`.
 /// Only what is in the first is refused, with or without a C++ wrapper. The
-/// note on a wrapped function is under the wrapper's name. Both are in another
-/// namespace, since MinGW's headers have a macro bindgen names `__`.
+/// note on a wrapped function is under the wrapper's name. A macro
+/// `_`, as MinGW's headers have, takes neither module's name.
 #[test]
 fn test_namespace_named_with_two_underscores_is_noted() {
     assert_binds_beside_double_underscore(
-        "namespace ga_ns { namespace __ { inline uint32_t ga_f() { return 1; } } }",
-        TokenStream::new(),
+        "namespace __ { inline uint32_t ga_f() { return 1; } }\n#define _ 1\n#undef _",
+        quote! { assert_eq!(ffi::__, 1); },
         if wrappers_forced() {
-            make_string_finder(vec!["C++: `ga_ns::__::ga_f`, noted as `ga_f".to_string()])
+            make_string_finder(vec!["C++: `__::ga_f`, noted as `ga_f".to_string()])
         } else {
             make_rust_code_finder(vec![module_with_double_underscore_note("__", "ga_f")])
         },
         false,
     );
-    let hdr = indoc! {"
-        #include <cstdint>
-        namespace ga_ns { namespace _ { inline uint32_t ga_f() { return 1; } } }
-    "};
-    run_test(
-        "",
-        hdr,
-        quote! { assert_eq!(ffi::ga_ns::__::ga_f(), 1); },
-        &["ga_ns::__::ga_f"],
-        &[],
+    assert_binds_beside_double_underscore(
+        "namespace _ { inline uint32_t ga_f() { return 2; } }\n#define _ 1\n#undef _",
+        quote! {
+            assert_eq!(ffi::__, 1);
+            assert_eq!(ffi::__::ga_f(), 2);
+        },
+        make_string_finder(vec!["pub mod __".to_string()]),
+        false,
     );
+}
+
+fn macro_constants_named_like_namespaces_bind(forced: bool) {
+    assert_binds_beside_double_underscore(
+        "namespace ga_num {
+             inline uint32_t ga_f() { return 1; }
+             namespace ga_inner { inline uint32_t ga_f() { return 2; } }
+         }
+         namespace ga_text { inline uint32_t ga_f() { return 3; } }
+         namespace ga_real { inline uint32_t ga_f() { return 4; } }
+         namespace ga_live { constexpr uint32_t ga_c = 5; }
+         #define ga_num 10
+         #undef ga_num
+         #define ga_inner 11
+         #undef ga_inner
+         #define ga_text \"t\"
+         #undef ga_text
+         #define ga_real 1.5
+         #undef ga_real
+         #define ga_live 12",
+        quote! {
+            assert_eq!(ffi::ga_num, 10);
+            assert_eq!(ffi::ga_num::ga_f(), 1);
+            assert_eq!(ffi::ga_inner, 11);
+            assert_eq!(ffi::ga_num::ga_inner::ga_f(), 2);
+            assert_eq!(ffi::ga_text, b"t\0");
+            assert_eq!(ffi::ga_text::ga_f(), 3);
+            assert_eq!(ffi::ga_real, 1.5);
+            assert_eq!(ffi::ga_real::ga_f(), 4);
+            assert_eq!(ffi::ga_live, 12);
+            assert_eq!(ffi::ga_live::ga_c, 5);
+        },
+        make_string_finder(vec!["pub mod ga_num".to_string()]),
+        forced,
+    );
+    assert_binds_beside_double_underscore(
+        "namespace __ga_noted { inline uint32_t ga_f() { return 1; } }
+         #define __ga_noted 1",
+        TokenStream::new(),
+        make_rust_code_finder(vec![quote! {
+            #[doc = " autocxx bindings couldn't be generated: Names containing __ are reserved by C++ so not acceptable to cxx"]
+            pub const fn __ga_noted(_uhoh: autocxx::BindingGenerationFailure) {}
+        }]),
+        forced,
+    );
+}
+
+/// The preprocessor knows nothing of namespaces, so a macro can have the name
+/// of one the headers declare before it. A Rust constant can share a module's
+/// name too: the two are in different namespaces of Rust. While such a macro
+/// is defined C++ cannot name the namespace, so what needs C++ of ours is
+/// tested with macros undefined again.
+#[test]
+fn test_macro_constants_named_like_namespaces_bind() {
+    macro_constants_named_like_namespaces_bind(false);
+}
+
+#[test]
+fn test_macro_constants_named_like_namespaces_bind_forced() {
+    macro_constants_named_like_namespaces_bind(true);
 }
 
 /// A name C++ gives a function is not one bindgen made up, whatever it starts
