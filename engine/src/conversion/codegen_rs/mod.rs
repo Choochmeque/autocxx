@@ -630,6 +630,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::remove_unused_functions(&mut self.bindgen_mod, &named_outside);
         bindgen_sanitizer::remove_unused_variables(&mut self.bindgen_mod, &named_outside);
+        bindgen_sanitizer::remove_va_list_records(&mut self.bindgen_mod, &named_outside);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
         bindgen_sanitizer::unbind_function_pointer_fields(

@@ -239,7 +239,7 @@ use syn::{
 
 use crate::attributes::{CarriedAttributes, DeprecatedBitfield};
 use crate::conversion::derives::DeriveRequests;
-use crate::types::{make_ident, Namespace, QualifiedName};
+use crate::types::{is_va_list, make_ident, Namespace, QualifiedName};
 
 /// What the generated code outside the bindgen mod names: each identifier it
 /// spells.
@@ -353,6 +353,147 @@ pub(super) fn remove_unused_variables(bindgen_mod: &mut ItemMod, outside: &Named
         }
         remove_variables(bindgen_mod, &mut Vec::new(), &declared);
     }
+}
+
+/// Removes the record bindgen writes for `va_list` where the target makes it
+/// one, with its impls and the aliases naming it, when nothing else names
+/// them: `__va_list_tag` on x86-64 System V, `std::__va_list` on AAPCS64,
+/// which newer libclang hands over at the top level. autocxx binds `va_list`
+/// on no target (see [`crate::types::is_va_list`]), so the record is left
+/// over from parsing once the declarations using it are gone. Anything
+/// still named elsewhere is kept.
+pub(super) fn remove_va_list_records(bindgen_mod: &mut ItemMod, outside: &NamedOutside) {
+    let mut removable = HashSet::new();
+    va_list_records_in(bindgen_mod, &mut Vec::new(), &mut removable);
+    if removable.is_empty() {
+        return;
+    }
+    // An alias of the record goes with it, unless something names the alias.
+    aliases_of(bindgen_mod, &mut removable);
+    loop {
+        let mut named = HashSet::new();
+        names_beside(bindgen_mod, &removable, &mut named);
+        let before = removable.len();
+        removable.retain(|name| !outside.idents.contains(name) && !named.contains(name));
+        if removable.len() == before {
+            break;
+        }
+    }
+    if !removable.is_empty() {
+        remove_named_types(bindgen_mod, &removable);
+    }
+}
+
+/// The records directly in `item_mod` and its modules which
+/// [`crate::types::is_va_list`] recognises, by bare name. `scope` starts at
+/// the bindgen mod, whose first module is bindgen's `root`.
+fn va_list_records_in(item_mod: &ItemMod, scope: &mut Vec<String>, found: &mut HashSet<String>) {
+    let Some((_, items)) = &item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::Struct(s) => {
+                let ident = s.ident.to_string();
+                let cpp_name = scope
+                    .iter()
+                    .skip(1)
+                    .map(String::as_str)
+                    .chain(std::iter::once(ident.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("::");
+                if is_va_list(&QualifiedName::new_from_cpp_name(&cpp_name)) {
+                    found.insert(ident);
+                }
+            }
+            Item::Mod(m) => {
+                scope.push(m.ident.to_string());
+                va_list_records_in(m, scope, found);
+                scope.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Adds to `names` each type alias which names one of them.
+fn aliases_of(item_mod: &ItemMod, names: &mut HashSet<String>) {
+    loop {
+        let mut aliases = HashSet::new();
+        for_each_item(item_mod, &mut |item| {
+            if let Item::Type(alias) = item {
+                let mut idents = HashSet::new();
+                idents_in(alias.ty.to_token_stream(), &mut idents);
+                if idents.iter().any(|ident| names.contains(ident)) {
+                    aliases.insert(alias.ident.to_string());
+                }
+            }
+        });
+        let before = names.len();
+        names.extend(aliases);
+        if names.len() == before {
+            return;
+        }
+    }
+}
+
+/// The idents of `names` spelled by an item which is none of them and no
+/// impl of one.
+fn names_beside(item_mod: &ItemMod, names: &HashSet<String>, named: &mut HashSet<String>) {
+    for_each_item(item_mod, &mut |item| {
+        if declared_type_name(item).is_some_and(|name| names.contains(&name)) {
+            return;
+        }
+        let mut idents = HashSet::new();
+        idents_in(item.to_token_stream(), &mut idents);
+        named.extend(idents.into_iter().filter(|ident| names.contains(ident)));
+    });
+}
+
+/// The type a struct or alias declares, or an impl is for.
+fn declared_type_name(item: &Item) -> Option<String> {
+    match item {
+        Item::Struct(s) => Some(s.ident.to_string()),
+        Item::Type(alias) => Some(alias.ident.to_string()),
+        Item::Impl(imp) => match imp.self_ty.as_ref() {
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Calls `f` on each item of `item_mod` and its modules, other than the
+/// modules themselves.
+fn for_each_item(item_mod: &ItemMod, f: &mut impl FnMut(&Item)) {
+    let Some((_, items)) = &item_mod.content else {
+        return;
+    };
+    for item in items {
+        if let Item::Mod(m) = item {
+            for_each_item(m, f);
+        } else {
+            f(item);
+        }
+    }
+}
+
+/// Removes the structs and aliases named `names`, and their impls.
+fn remove_named_types(item_mod: &mut ItemMod, names: &HashSet<String>) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    items.retain_mut(|item| {
+        if let Item::Mod(m) = item {
+            remove_named_types(m, names);
+            return true;
+        }
+        !declared_type_name(item).is_some_and(|name| names.contains(&name))
+    });
 }
 
 /// An item in a module, by the module's path within the bindgen module.
