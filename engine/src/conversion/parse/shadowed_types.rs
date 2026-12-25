@@ -10,9 +10,7 @@ use indexmap::set::IndexSet as HashSet;
 use syn::{ForeignItem, ImplItem, Item, Type};
 
 use crate::parse_callbacks::ParseCallbackResults;
-use crate::types::{
-    make_ident, strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName,
-};
+use crate::types::{strip_bindgen_original_suffix_from_ident, Namespace, QualifiedName};
 
 /// Find the names of types which C++ will refuse to look up by their plain
 /// name, because something else of the same name is declared in the same scope.
@@ -99,9 +97,7 @@ fn scan_mod(
     for item in items {
         match item {
             Item::Const(c) => {
-                let name = anonymous_enumerator_in_namespace(c, ns, parse_callback_results)
-                    .map_or_else(|| c.ident.clone().into(), make_ident);
-                shadowed.insert(QualifiedName::new(ns, name));
+                shadowed.insert(QualifiedName::new(ns, c.ident.clone().into()));
             }
             Item::Impl(imp) => {
                 let Type::Path(self_ty) = &*imp.self_ty else {
@@ -159,25 +155,4 @@ fn scan_mod(
             _ => {}
         }
     }
-}
-
-/// The C++ name of `c`, if it is an enumerator of an anonymous enum declared
-/// in a namespace: bindgen names that `{namespace}_{enumerator}`.
-fn anonymous_enumerator_in_namespace(
-    c: &syn::ItemConst,
-    ns: &Namespace,
-    parse_callback_results: &ParseCallbackResults,
-) -> Option<String> {
-    let Type::Path(ty) = &*c.ty else {
-        return None;
-    };
-    let anonymous = ty
-        .path
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident.to_string().starts_with("_bindgen_ty_"));
-    let innermost = ns.iter().last()?;
-    let ident = c.ident.to_string();
-    let enumerator = ident.strip_prefix(innermost)?.strip_prefix('_')?;
-    (anonymous && parse_callback_results.declares_enum(enumerator)).then(|| enumerator.to_string())
 }
