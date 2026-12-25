@@ -1972,3 +1972,47 @@ fn test_special_members_with_rust_str_members() {
         &[],
     );
 }
+
+/// No type of the library copies or moves from a `volatile` object, so a class
+/// with a `volatile` member of one, alone or in an array, keeps only its default
+/// constructor ([class.copy.ctor]/10). `rust::Str` is held by value as the rest
+/// are, though Rust spells it as a reference.
+#[test]
+fn test_no_copy_or_move_of_a_volatile_library_member() {
+    let types = [
+        ("Str", "rust::Str"),
+        ("RustString", "rust::String"),
+        ("String", "std::string"),
+        ("Vector", "std::vector<int32_t>"),
+        ("Unique", "std::unique_ptr<int32_t>"),
+        ("Shared", "std::shared_ptr<int32_t>"),
+    ];
+    let mut hdr = indoc! {"
+        #include <cstdint>
+        #include <cxx.h>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        struct sm_StrBesideVolatile { rust::Str values[3]; volatile rust::Str other; };
+    "}
+    .to_string();
+    let mut classes = vec!["sm_StrBesideVolatile".to_string()];
+    for (name, ty) in types {
+        hdr.push_str(&format!(
+            "struct sm_Vol{name} {{ volatile {ty} m; }};\nstruct sm_Vol{name}s {{ volatile {ty} m[2]; }};\n"
+        ));
+        classes.extend([format!("sm_Vol{name}"), format!("sm_Vol{name}s")]);
+    }
+    let checks: proc_macro2::TokenStream = classes
+        .iter()
+        .map(|class| {
+            let class = quote::format_ident!("{class}");
+            quote! {
+                let _ = ffi::#class::new().within_unique_ptr();
+                static_assertions::assert_not_impl_any!(ffi::#class: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            }
+        })
+        .collect();
+    let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+    run_test("", &hdr, checks, &classes, &[]);
+}
