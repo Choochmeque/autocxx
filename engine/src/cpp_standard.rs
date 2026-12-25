@@ -77,10 +77,22 @@ pub fn exception_specifications_are_part_of_the_type(parse_cplusplus: Option<u32
     parse_cplusplus.is_some_and(|value| value >= CPLUSPLUS_17)
 }
 
+/// Whether `using B::B;` makes `B`'s default constructor one the derived
+/// class can be constructed with, as P0136 made it in C++17
+/// ([namespace.udecl]/3); before that, C++ inherited no constructor taking
+/// no arguments. clang and gcc apply the change at every standard, and
+/// cl.exe only from C++17, so for an MSVC target an earlier or unknown parse
+/// standard reads as "no". The generated C++ warns where it is compiled at an
+/// older standard than the headers were parsed at.
+pub fn default_constructors_are_inherited(parse_cplusplus: Option<u32>, msvc_target: bool) -> bool {
+    !msvc_target || parse_cplusplus.is_some_and(|value| value >= CPLUSPLUS_17)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        exception_specifications_are_part_of_the_type, take_parse_standard, PARSE_STANDARD_PROBE,
+        default_constructors_are_inherited, exception_specifications_are_part_of_the_type,
+        take_parse_standard, PARSE_STANDARD_PROBE,
     };
     use quote::format_ident;
     use syn::{parse_quote, Item, ItemMod};
@@ -157,5 +169,15 @@ mod tests {
         assert!(exception_specifications_are_part_of_the_type(Some(201703)));
         assert!(exception_specifications_are_part_of_the_type(Some(202002)));
         assert!(exception_specifications_are_part_of_the_type(Some(202302)));
+    }
+
+    #[test]
+    fn default_constructors_are_inherited_from_cpp17_on_msvc() {
+        assert!(default_constructors_are_inherited(None, false));
+        assert!(default_constructors_are_inherited(Some(201402), false));
+        assert!(!default_constructors_are_inherited(None, true));
+        assert!(!default_constructors_are_inherited(Some(201402), true));
+        assert!(default_constructors_are_inherited(Some(201703), true));
+        assert!(default_constructors_are_inherited(Some(202002), true));
     }
 }
