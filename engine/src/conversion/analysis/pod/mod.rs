@@ -41,6 +41,7 @@ use crate::{
 use super::tdef::{TypedefAnalysis, TypedefPhase};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::name_index::{NameIndex, Phase};
+use crate::conversion::parse::cpp_name_parts;
 
 #[derive(std::fmt::Debug)]
 
@@ -790,8 +791,8 @@ fn has_generic_arguments(typ: &TypePath) -> bool {
 }
 
 /// How C++ spells the instantiation `typ` which bindgen wrote for a base, if
-/// it and each of its arguments is a builtin or a class path; `None` for
-/// anything else, bindgen's markers included.
+/// it and each of its arguments is a builtin, a class path or the spelled
+/// argument of a completed instantiation; `None` for anything else.
 fn instantiation_spelling(typ: &TypePath) -> Option<String> {
     if typ.qself.is_some() {
         return None;
@@ -821,7 +822,14 @@ fn instantiation_spelling(typ: &TypePath) -> Option<String> {
                 .args
                 .iter()
                 .map(|argument| match argument {
-                    GenericArgument::Type(Type::Path(argument)) => instantiation_spelling(argument),
+                    // A completed instantiation's argument carries the
+                    // header's spelling.
+                    GenericArgument::Type(argument) => cpp_name_parts(argument)
+                        .map(|(_, spelling)| spelling)
+                        .or_else(|| match argument {
+                            Type::Path(argument) => instantiation_spelling(argument),
+                            _ => None,
+                        }),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?;

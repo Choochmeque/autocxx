@@ -30,12 +30,16 @@
 //! the target of an alias the header declares, which keeps the identity it
 //! always had, unless an argument there is a template written with none of
 //! its arguments, which C++ has no spelling for: libstdc++'s `std::ostream`
-//! is `basic_ostream<char, char_traits>` as written. Every other marker is
-//! written back, so nothing else changes:
-//! a field, base or variable is layout, which `Written` describes; an
-//! identity template's instantiation as another template's argument is named
-//! in C++ by that template's arguments, which are as bindgen wrote them; and
-//! any other instantiation keeps the identity it always had.
+//! is `basic_ostream<char, char_traits>` as written. A field, base or
+//! variable is layout, which `Written` describes, and is written back -
+//! except where `Written` names another specialization than the member's,
+//! which is completed as such a use is, so that the analysis names the
+//! member's own type: `Handle<Item, Tag>` for a member bindgen writes
+//! `Handle<Item>`. Every other marker is written back, so nothing else
+//! changes: an identity template's instantiation as another template's
+//! argument is named in C++ by that template's arguments, which are as
+//! bindgen wrote them; and any other instantiation keeps the identity it
+//! always had.
 //!
 //! `std::basic_string<char>` with the default traits and allocator is
 //! written as `std::string` wherever it is used, and
@@ -53,7 +57,8 @@
 //! bindgen also marks an instantiation written through an alias template
 //! which reorders, fixes or defaults the arguments of what it aliases, as
 //! `__bindgen_marker_WrittenArgumentsDiffer<T>`: its `Written` names another
-//! specialization. The mark is dropped wherever `Written` is layout. In a
+//! specialization. Where `Written` is layout the mark is dropped: the
+//! instantiation is completed as a use completes it, or else written back. In a
 //! use, an instantiation completed as above is completed from its canonical
 //! arguments; one whose templates drop no parameter is written as bindgen
 //! writes that specialization spelled directly, so both spellings are one
@@ -79,7 +84,7 @@ use syn::parse_quote;
 use syn::{
     punctuated::Punctuated,
     visit_mut::{self, VisitMut},
-    AngleBracketedGenericArguments, Expr, ExprLit, Fields, GenericArgument, Item, ItemMod, Lit,
+    AngleBracketedGenericArguments, Expr, ExprLit, GenericArgument, Item, ItemMod, Lit,
     PathArguments, PointerMutability, Type, TypePath, TypePtr,
 };
 
@@ -126,13 +131,47 @@ struct Strip<'a> {
     record: Option<&'a RefCell<WrittenIdentities>>,
 }
 
-/// For layout: fields and variables.
-fn strip(ty: &mut Type, record: &RefCell<WrittenIdentities>) {
-    Strip {
-        keep_differ: false,
-        record: Some(record),
+/// For layout: fields, bases and variables. Each marker is written back as
+/// its `Written`, except one whose `Written` names another specialization
+/// than the member's - its template dropped a parameter, or it was written
+/// through an alias which reorders the arguments - which is completed as a
+/// use is by [`complete_any`]: the layout is the same, and the analysis names
+/// the type by it.
+fn strip(ty: &mut Type, cx: Cx) {
+    Layout(cx).visit_type_mut(ty);
+}
+
+/// [`strip`]'s visitor.
+struct Layout<'a>(Cx<'a>);
+
+impl VisitMut for Layout<'_> {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Type::Path(typ) = ty {
+            if let Some(inner) = unwrap_written_arguments_differ(typ) {
+                let completed = match inner {
+                    Type::Path(inner) => marker_parts(inner).and_then(|(written, arguments)| {
+                        complete_any(written, arguments, true, self.0)
+                    }),
+                    _ => None,
+                };
+                *ty = completed.unwrap_or_else(|| inner.clone());
+                self.visit_type_mut(ty);
+                return;
+            }
+            if let Some((written, arguments)) = marker_parts(typ) {
+                if let Some(completed) = complete_any(written, arguments, false, self.0) {
+                    *ty = completed;
+                    return;
+                }
+                let identity = identity_of_marker(written, arguments);
+                *ty = written.clone();
+                self.visit_type_mut(ty);
+                self.0.record.borrow_mut().record(ty, identity);
+                return;
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
     }
-    .visit_type_mut(ty);
 }
 
 /// For a use, where an instantiation written with the wrong arguments has to
@@ -236,31 +275,29 @@ impl VisitMut for Resolve<'_> {
                 visit_mut::visit_item_type_mut(self, alias);
                 self.0.any_template = outer;
             }
-            Item::Struct(s) => strip_fields(&mut s.fields, self.0.record),
+            Item::Struct(s) => {
+                for field in s.fields.iter_mut() {
+                    strip(&mut field.ty, self.0);
+                }
+            }
             Item::Union(u) => {
                 for field in &mut u.fields.named {
-                    strip(&mut field.ty, self.0.record);
+                    strip(&mut field.ty, self.0);
                 }
             }
             // A variable's type is the layout of its storage.
-            Item::Static(s) => strip(&mut s.ty, self.0.record),
-            Item::Const(c) => strip(&mut c.ty, self.0.record),
+            Item::Static(s) => strip(&mut s.ty, self.0),
+            Item::Const(c) => strip(&mut c.ty, self.0),
             _ => visit_mut::visit_item_mut(self, item),
         }
     }
 
     fn visit_foreign_item_static_mut(&mut self, item: &mut syn::ForeignItemStatic) {
-        strip(&mut item.ty, self.0.record);
+        strip(&mut item.ty, self.0);
     }
 
     fn visit_type_mut(&mut self, ty: &mut Type) {
         resolve(ty, self.0);
-    }
-}
-
-fn strip_fields(fields: &mut Fields, record: &RefCell<WrittenIdentities>) {
-    for field in fields.iter_mut() {
-        strip(&mut field.ty, record);
     }
 }
 
@@ -1770,6 +1807,8 @@ mod tests {
         syn::parse_str(FLIPPED).unwrap()
     }
 
+    /// The mark is dropped everywhere; a data member is completed as a use
+    /// is, so it names `E<Y, X>`.
     #[test]
     fn written_arguments_differ_is_dropped_from_layout() {
         let flipped = flipped();
@@ -1789,10 +1828,7 @@ mod tests {
         let text = analysed(parse_quote! {
             pub struct S { pub m: #flipped }
         });
-        assert!(
-            text.contains("pub m : root :: E < root :: X , root :: Y > }"),
-            "{text}"
-        );
+        assert!(text.contains(&format!("pub m : {DIRECT} }}")), "{text}");
         let text = analysed(parse_quote! {
             extern "C" { pub static mut v: #flipped; }
         });
@@ -1915,7 +1951,7 @@ mod tests {
         "root :: std :: set < __bindgen_marker_CppName < root :: Item , \"Item\" >";
 
     /// An instantiation of a template which drops a parameter is completed
-    /// in a use, written back in a field.
+    /// in a use and in a data member.
     #[test]
     fn instantiation_of_a_dropping_template_is_completed() {
         let set = set_of_item();
@@ -1927,7 +1963,7 @@ mod tests {
         assert!(text.contains(COMPLETED_SET), "{text}");
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         let text = analysed_with_facts(parse_quote! { pub struct S { pub m: #set } }, &dropping);
-        assert!(text.contains("pub m : root :: std :: set }"), "{text}");
+        assert!(text.contains(&format!("pub m : {COMPLETED_SET}")), "{text}");
         let text = analysed(taker(&parse_quote! { *const #set }));
         assert!(text.contains("m : * const root :: std :: set)"), "{text}");
     }
