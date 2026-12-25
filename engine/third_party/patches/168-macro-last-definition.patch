@@ -1,0 +1,749 @@
+Subject: Read each macro from its last definition by token replacement
+
+A macro may be defined again after `#undef`, and only the last definition
+counts from there on ([cpp.scope]). bindgen read each definition as it came
+and kept the first one's constant, so `#define M 1` then `#undef M` then
+`#define M 2` gave `M = 1`. A macro naming another was given that one's
+value as of then, so one naming a macro defined later had no constant, and
+with `#define B 1 + 2`, `(B * 3)` was 9 where C++ replaces the name with its
+tokens ([cpp.rescan]/1) and has 7.
+
+Macro definitions are now collected first, each replacing an earlier one of
+its name. Then the macros a replacement list names are expanded, token by
+token, from their last definitions, a name inside its own expansion being
+left alone ([cpp.rescan]/2), and each object-like macro is evaluated once.
+A macro whose expansion is a literal or a parenthesized group stands as its
+value there, which is the same and keeps a chain of `(PREVIOUS + 1)` short.
+Where the tokens would be more than 16384, as where each macro names the one
+before twice, the values of the macros named stand for them, as they did,
+and its own value stands for it as if parenthesized.
+
+The macros of the compiler and of its command line are collected too, since
+the headers' own name them: `INT_MAX` ends as `__INT_MAX__` in `limits.h`.
+They give no constants themselves.
+
+Constants keep their place before the declarations. A macro which is
+`#undef`ed and not defined again keeps its last definition, for the macros
+naming it too, since libclang reports no entity for `#undef`. A definition
+in a skipped conditional block is not seen at all. The callbacks which are
+shown a macro's definition are still shown every definition, as it is read.
+
+diff --git a/ir/context.rs b/ir/context.rs
+index d7e900c..7f6673e 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -29,7 +29,6 @@ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{
+     names_no_class_through_alias_template, FloatKind, Type, TypeKind,
+ };
+-use super::var::{MacroValue, MacroValues};
+ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
+     CppAttribute,
+@@ -406,10 +405,13 @@ pub(crate) struct BindgenContext {
+     /// potentially break that assumption.
+     currently_parsed_types: Vec<PartialType>,
+ 
+-    /// A map with all the already parsed macro names. This is done to avoid
+-    /// hard errors while parsing duplicated macros, as well to allow macro
+-    /// expression parsing.
+-    parsed_macros: MacroValues,
++    /// The definition of each macro which the translation unit ends with, in
++    /// the order the macros are first defined, with the tokens of an
++    /// object-like one.
++    macro_definitions: Vec<(Cursor, Option<Vec<cexpr::token::Token>>)>,
++
++    /// Where in `macro_definitions` each macro's definition is.
++    macro_definition_slots: StdHashMap<String, usize>,
+ 
+     /// A map with all include locations.
+     ///
+@@ -750,7 +752,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             semantic_parents: Default::default(),
+             using_declared_types: Default::default(),
+             currently_parsed_types: vec![],
+-            parsed_macros: Default::default(),
++            macro_definitions: Vec::new(),
++            macro_definition_slots: Default::default(),
+             replacements: Default::default(),
+             collected_typerefs: false,
+             in_codegen: false,
+@@ -3480,20 +3483,45 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         self.fallback_tu.as_mut()
+     }
+ 
+-    /// Have we parsed the macro named `macro_name` already?
+-    pub(crate) fn parsed_macro(&self, macro_name: &[u8]) -> bool {
+-        self.parsed_macros.contains_key(macro_name)
++    /// Note a definition of a macro, which replaces any earlier definition of
++    /// that macro: `tokens` are those of an object-like one, `None` for a
++    /// function-like one.
++    pub(crate) fn note_macro_definition(
++        &mut self,
++        cursor: Cursor,
++        tokens: Option<Vec<cexpr::token::Token>>,
++    ) {
++        let slot = *self
++            .macro_definition_slots
++            .entry(cursor.spelling())
++            .or_insert(self.macro_definitions.len());
++        let definition = (cursor, tokens);
++        if let Some(replaced) = self.macro_definitions.get_mut(slot) {
++            *replaced = definition;
++        } else {
++            self.macro_definitions.push(definition);
++        }
+     }
+ 
+-    /// Get the currently parsed macros.
+-    pub(crate) fn parsed_macros(&self) -> &MacroValues {
+-        debug_assert!(!self.in_codegen_phase());
+-        &self.parsed_macros
++    /// Note a macro which the compiler or its command line defines. It gives
++    /// no constant, but the headers' macros may name it: clang's `INT_MAX` is
++    /// `__INT_MAX__`.
++    pub(crate) fn note_predefined_macro(&mut self, cursor: Cursor) {
++        let tokens =
++            (!cursor.is_macro_function_like()).then(|| cursor.cexpr_tokens());
++        self.note_macro_definition(cursor, tokens);
+     }
+ 
+-    /// Mark the macro named `macro_name` as parsed.
+-    pub(crate) fn note_parsed_macro(&mut self, id: Vec<u8>, value: MacroValue) {
+-        self.parsed_macros.insert(id, value);
++    /// Take the object-like definitions the translation unit ends with, with
++    /// their tokens.
++    pub(crate) fn take_object_like_macro_definitions(
++        &mut self,
++    ) -> (Vec<Cursor>, Vec<Vec<cexpr::token::Token>>) {
++        self.macro_definition_slots.clear();
++        std::mem::take(&mut self.macro_definitions)
++            .into_iter()
++            .filter_map(|(cursor, tokens)| Some((cursor, tokens?)))
++            .unzip()
+     }
+ 
+     /// Whether the target's `long` is 64 bits wide.
+diff --git a/ir/var.rs b/ir/var.rs
+index e79960e..6a8ea9c 100644
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -1,6 +1,7 @@
+ //! Intermediate representation of variables.
+ 
+ use super::super::codegen::MacroTypeVariation;
++use super::annotations::Annotations;
+ use super::context::{BindgenContext, TypeId};
+ use super::dot::DotAttributes;
+ use super::function::cursor_mangling;
+@@ -248,7 +249,6 @@ impl ClangSubItemParser for Var {
+         cursor: clang::Cursor,
+         ctx: &mut BindgenContext,
+     ) -> Result<ParseResult<Self>, ParseError> {
+-        use cexpr::literal::CChar;
+         use clang_sys::*;
+         match cursor.kind() {
+             CXCursor_MacroDefinition => {
+@@ -263,87 +263,19 @@ impl ClangSubItemParser for Var {
+                     if cursor.is_macro_function_like() {
+                         handle_function_macro(&cursor, callbacks.as_ref());
+                         // We handled the macro, skip macro processing below.
++                        ctx.note_macro_definition(cursor, None);
+                         return Err(ParseError::Continue);
+                     }
+                 }
+ 
+-                let value = parse_macro(ctx, &cursor);
+-
+-                let Some((id, value)) = value else {
+-                    return Err(ParseError::Continue);
+-                };
+-
+-                assert!(!id.is_empty(), "Empty macro name?");
+-
+-                let previously_defined = ctx.parsed_macro(&id);
+-
+-                // NB: It's important to "note" the macro even if the result is
+-                // not an integer, otherwise we might loose other kind of
+-                // derived macros.
+-                ctx.note_parsed_macro(id.clone(), value.clone());
+-                let is_beyond_i64 = value.is_beyond_i64();
+-                let value = EvalResult::from(value);
+-
+-                if previously_defined {
+-                    let name = String::from_utf8(id).unwrap();
+-                    duplicated_macro_diagnostic(&name, cursor.location(), ctx);
+-                    return Err(ParseError::Continue);
++                let mut tokens = cursor.cexpr_tokens();
++                for callbacks in &ctx.options().parse_callbacks {
++                    callbacks.modify_macro(&cursor.spelling(), &mut tokens);
+                 }
+-
+-                // NOTE: Unwrapping, here and above, is safe, because the
+-                // identifier of a token comes straight from clang, and we
+-                // enforce utf8 there, so we should have already panicked at
+-                // this point.
+-                let name = String::from_utf8(id).unwrap();
+-                let (type_kind, val) = match value {
+-                    EvalResult::Invalid => return Err(ParseError::Continue),
+-                    EvalResult::Float(f) => {
+-                        (TypeKind::Float(FloatKind::Double), VarType::Float(f))
+-                    }
+-                    EvalResult::Char(c) => {
+-                        let c = match c {
+-                            CChar::Char(c) => {
+-                                assert_eq!(c.len_utf8(), 1);
+-                                c as u8
+-                            }
+-                            CChar::Raw(c) => u8::try_from(c).unwrap(),
+-                        };
+-
+-                        (TypeKind::Int(IntKind::U8), VarType::Char(c))
+-                    }
+-                    EvalResult::Str(val) => {
+-                        let char_ty = Item::builtin_type(
+-                            TypeKind::Int(IntKind::U8),
+-                            true,
+-                            ctx,
+-                        );
+-                        for callbacks in &ctx.options().parse_callbacks {
+-                            callbacks.str_macro(&name, &val);
+-                        }
+-                        (TypeKind::Pointer(char_ty), VarType::String(val))
+-                    }
+-                    EvalResult::Int(Wrapping(value)) => {
+-                        let kind = ctx
+-                            .options()
+-                            .last_callback(|c| c.int_macro(&name, value))
+-                            .unwrap_or_else(|| {
+-                                if is_beyond_i64 {
+-                                    IntKind::U64
+-                                } else {
+-                                    default_macro_constant_type(ctx, value)
+-                                }
+-                            });
+-
+-                        (TypeKind::Int(kind), VarType::Int(value))
+-                    }
+-                };
+-
+-                let ty = Item::builtin_type(type_kind, true, ctx);
+-
+-                Ok(ParseResult::New(
+-                    Var::new(name, None, None, ty, Some(val), true, None),
+-                    Some(cursor),
+-                ))
++                // Read once every macro is known: see
++                // `parse_macro_definitions`.
++                ctx.note_macro_definition(cursor, Some(tokens));
++                Err(ParseError::Continue)
+             }
+             CXCursor_VarDecl => {
+                 let mut name = cursor.spelling();
+@@ -508,29 +440,231 @@ fn parse_macro_clang_fallback(
+     ))))
+ }
+ 
+-/// Try and parse a macro using all the macros parsed until now.
+-fn parse_macro(
+-    ctx: &mut BindgenContext,
+-    cursor: &clang::Cursor,
+-) -> Option<(Vec<u8>, MacroValue)> {
+-    let mut cexpr_tokens = cursor.cexpr_tokens();
++/// Parse the macros from the last definition of each.
++///
++/// A macro named in a replacement list is expanded where that list is used
++/// ([cpp.rescan]/1), so what counts is the last definition of either, also
++/// where the one named is defined later. libclang has no entity for `#undef`:
++/// a macro which ends undefined is read as last defined.
++pub(crate) fn parse_macro_definitions(ctx: &mut BindgenContext) {
++    let (cursors, definitions) = ctx.take_object_like_macro_definitions();
++    let long_is_64_bits = ctx.long_is_64_bits();
++    let values = macro_values(&definitions, |index, tokens, operands| {
++        evaluate_macro(tokens, operands, long_is_64_bits)
++            .or_else(|| parse_macro_clang_fallback(ctx, cursors.get(index)?))
++    });
+ 
+-    for callbacks in &ctx.options().parse_callbacks {
+-        callbacks.modify_macro(&cursor.spelling(), &mut cexpr_tokens);
++    let parent = ctx.current_module().into();
++    for (cursor, value) in cursors.into_iter().zip(values) {
++        if !crate::filter_builtins(ctx, &cursor) {
++            continue;
++        }
++        let Some(var) =
++            value.and_then(|value| macro_var(ctx, cursor.spelling(), value))
++        else {
++            continue;
++        };
++        let id = ctx.next_item_id();
++        ctx.add_item(
++            Item::new(
++                id,
++                cursor.raw_comment(),
++                Annotations::new(&cursor),
++                parent,
++                super::item_kind::ItemKind::Var(var),
++                Some(cursor.location()),
++            ),
++            Some(cursor),
++            Some(cursor),
++        );
+     }
++}
++
++/// The longest expansion, in tokens, a macro is evaluated from: macros each
++/// naming the one before twice double it at every step.
++const LONGEST_EXPANSION: usize = 1 << 14;
+ 
+-    let value = evaluate_macro(
+-        &cexpr_tokens,
+-        ctx.parsed_macros(),
+-        ctx.long_is_64_bits(),
+-    )
+-    .or_else(|| parse_macro_clang_fallback(ctx, cursor))?;
+-    Some((cursor.spelling().into_bytes(), value))
++/// The value of each of the object-like macros `definitions`, a macro's name
++/// and then its replacement list.
++///
++/// `evaluate` is called once for each, with its index, its definition with
++/// the macros it names expanded and the values of the macros left by name.
++/// Those are the ones whose expansion is one operand, a literal or a
++/// parenthesized group: its value stands for its tokens there, and a long
++/// chain of macros `(PREVIOUS + 1)` does not nest as deep as it is long. A
++/// name met inside its own expansion is left too ([cpp.rescan]/2), without a
++/// value.
++///
++/// A macro whose expansion is longer than `LONGEST_EXPANSION` is evaluated
++/// from the values of the macros it names, and its value stands for it.
++fn macro_values(
++    definitions: &[Vec<Token>],
++    mut evaluate: impl FnMut(usize, &[Token], &MacroValues) -> Option<MacroValue>,
++) -> Vec<Option<MacroValue>> {
++    let indices: HashMap<&[u8], usize> = definitions
++        .iter()
++        .enumerate()
++        .filter_map(|(index, tokens)| Some((&*tokens.first()?.raw, index)))
++        .collect();
++    let named = |token: &Token| {
++        (token.kind == TokenKind::Identifier)
++            .then(|| indices.get(&*token.raw).copied())
++            .flatten()
++    };
++
++    let mut values = vec![None; definitions.len()];
++    let mut operands = MacroValues::default();
++    // The value of every macro evaluated so far.
++    let mut known = MacroValues::default();
++    let mut expansions: HashMap<usize, Vec<Token>> = HashMap::new();
++    for index in expansion_order(definitions, named) {
++        let Some(tokens) = definitions.get(index) else {
++            continue;
++        };
++        let Some((name, replacement)) = tokens.split_first() else {
++            continue;
++        };
++        let mut expanded = vec![name.clone()];
++        for token in replacement {
++            match named(token).and_then(|named| expansions.get(&named)) {
++                Some(expansion) => expanded.extend_from_slice(expansion),
++                None => expanded.push(token.clone()),
++            }
++            if expanded.len() > LONGEST_EXPANSION {
++                break;
++            }
++        }
++        let is_too_long = expanded.len() > LONGEST_EXPANSION;
++        let value = if is_too_long {
++            evaluate(index, tokens, &known)
++        } else {
++            evaluate(index, &expanded, &operands)
++        };
++        let expansion = expanded.split_off(1);
++        if !is_too_long && !is_operand(&expansion) {
++            expansions.insert(index, expansion);
++        } else if let Some(value) = &value {
++            operands.insert(name.raw.to_vec(), value.clone());
++        }
++        if let Some(value) = &value {
++            known.insert(name.raw.to_vec(), value.clone());
++        }
++        if let Some(slot) = values.get_mut(index) {
++            *slot = value;
++        }
++    }
++    values
++}
++
++/// The indices of `definitions`, each after those of the macros it names
++/// other than through itself.
++fn expansion_order(
++    definitions: &[Vec<Token>],
++    named: impl Fn(&Token) -> Option<usize>,
++) -> Vec<usize> {
++    let mut order = Vec::with_capacity(definitions.len());
++    let mut visited = vec![false; definitions.len()];
++    let mut visit = |index: usize| {
++        visited
++            .get_mut(index)
++            .is_some_and(|visited| !std::mem::replace(visited, true))
++    };
++    // No recursion: a chain of macros can be as long as the headers.
++    let mut open = Vec::new();
++    for (root, tokens) in definitions.iter().enumerate() {
++        if visit(root) {
++            open.push((root, tokens.iter().skip(1)));
++        }
++        while let Some((index, rest)) = open.last_mut() {
++            if let Some(next) =
++                rest.by_ref().filter_map(&named).find(|next| visit(*next))
++            {
++                if let Some(tokens) = definitions.get(next) {
++                    open.push((next, tokens.iter().skip(1)));
++                }
++            } else {
++                order.push(*index);
++                open.pop();
++            }
++        }
++    }
++    order
++}
++
++/// Whether `tokens` are one operand whatever stands beside them: a name, a
++/// literal or a parenthesized group.
++fn is_operand(tokens: &[Token]) -> bool {
++    let mut depth = 0_usize;
++    for (index, token) in tokens.iter().enumerate() {
++        match (token.kind, &*token.raw) {
++            (TokenKind::Punctuation, b"(") => depth += 1,
++            (TokenKind::Punctuation, b")") if depth > 0 => depth -= 1,
++            (TokenKind::Punctuation, _) if depth == 0 => return false,
++            _ => {}
++        }
++        if depth == 0 {
++            return index + 1 == tokens.len();
++        }
++    }
++    false
++}
++
++/// The constant a macro of value `value` is generated as.
++fn macro_var(
++    ctx: &mut BindgenContext,
++    name: String,
++    value: MacroValue,
++) -> Option<Var> {
++    use cexpr::literal::CChar;
++
++    let is_beyond_i64 = value.is_beyond_i64();
++    let (type_kind, val) = match EvalResult::from(value) {
++        EvalResult::Invalid => return None,
++        EvalResult::Float(f) => {
++            (TypeKind::Float(FloatKind::Double), VarType::Float(f))
++        }
++        EvalResult::Char(c) => {
++            let c = match c {
++                CChar::Char(c) => {
++                    assert_eq!(c.len_utf8(), 1);
++                    c as u8
++                }
++                CChar::Raw(c) => u8::try_from(c).ok()?,
++            };
++
++            (TypeKind::Int(IntKind::U8), VarType::Char(c))
++        }
++        EvalResult::Str(val) => {
++            let char_ty =
++                Item::builtin_type(TypeKind::Int(IntKind::U8), true, ctx);
++            for callbacks in &ctx.options().parse_callbacks {
++                callbacks.str_macro(&name, &val);
++            }
++            (TypeKind::Pointer(char_ty), VarType::String(val))
++        }
++        EvalResult::Int(Wrapping(value)) => {
++            let kind = ctx
++                .options()
++                .last_callback(|c| c.int_macro(&name, value))
++                .unwrap_or_else(|| {
++                    if is_beyond_i64 {
++                        IntKind::U64
++                    } else {
++                        default_macro_constant_type(ctx, value)
++                    }
++                });
++
++            (TypeKind::Int(kind), VarType::Int(value))
++        }
++    };
++
++    let ty = Item::builtin_type(type_kind, true, ctx);
++    Some(Var::new(name, None, None, ty, Some(val), true, None))
+ }
+ 
+ /// What a macro evaluates to.
+ #[derive(Debug, Clone, PartialEq)]
+-pub(crate) enum MacroValue {
++enum MacroValue {
+     Number(Number),
+     /// A character or a string.
+     Text(EvalResult),
+@@ -561,19 +695,15 @@ impl From<MacroValue> for EvalResult {
+ 
+ /// The values of macros, by name.
+ #[derive(Debug, Default)]
+-pub(crate) struct MacroValues {
++struct MacroValues {
+     numbers: HashMap<Vec<u8>, Number>,
+     /// Those of characters and strings, as `cexpr` looks them up.
+     text: HashMap<Vec<u8>, EvalResult>,
+ }
+ 
+ impl MacroValues {
+-    pub(crate) fn contains_key(&self, name: &[u8]) -> bool {
+-        self.numbers.contains_key(name) || self.text.contains_key(name)
+-    }
+-
+     /// Give `name` the value `value` in place of any it had.
+-    pub(crate) fn insert(&mut self, name: Vec<u8>, value: MacroValue) {
++    fn insert(&mut self, name: Vec<u8>, value: MacroValue) {
+         match value {
+             MacroValue::Number(number) => {
+                 self.text.remove(&name);
+@@ -587,8 +717,8 @@ impl MacroValues {
+     }
+ }
+ 
+-/// Evaluate a macro's definition `tokens`, its name and its replacement list,
+-/// given the macros evaluated before.
++/// Evaluate a macro's expanded definition `tokens`, its name and then its
++/// replacement list, the macros left by name having the values `values`.
+ ///
+ /// `cexpr` reads characters and strings. It has every integer as an `i64` and
+ /// panics where one is divided by zero, so numbers are evaluated here.
+@@ -624,7 +754,7 @@ fn is_numeric_literal(spelling: &[u8]) -> bool {
+ 
+ /// A number a macro stands for.
+ #[derive(Debug, Clone, Copy, PartialEq)]
+-pub(crate) enum Number {
++enum Number {
+     Integer(Integer),
+     Float(f64),
+ }
+@@ -731,7 +861,7 @@ impl IntegerType {
+ 
+ /// An integer and its type.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+-pub(crate) struct Integer {
++struct Integer {
+     /// The value modulo 2^64. A `Signed32` whose arithmetic overflowed, which
+     /// C++ has no value for, is not wrapped to 32 bits.
+     bits: u64,
+@@ -996,57 +1126,11 @@ fn get_integer_literal_from_cursor(cursor: &clang::Cursor) -> Option<i64> {
+     value
+ }
+ 
+-fn duplicated_macro_diagnostic(
+-    macro_name: &str,
+-    _location: clang::SourceLocation,
+-    _ctx: &BindgenContext,
+-) {
+-    warn!("Duplicated macro definition: {macro_name}");
+-
+-    #[cfg(feature = "experimental")]
+-    // FIXME (pvdrz & amanjeev): This diagnostic message shows way too often to be actually
+-    // useful. We have to change the logic where this function is called to be able to emit this
+-    // message only when the duplication is an actual issue.
+-    //
+-    // If I understood correctly, `bindgen` ignores all `#undef` directives. Meaning that this:
+-    // ```c
+-    // #define FOO 1
+-    // #undef FOO
+-    // #define FOO 2
+-    // ```
+-    //
+-    // Will trigger this message even though there's nothing wrong with it.
+-    #[allow(clippy::overly_complex_bool_expr)]
+-    if false && _ctx.options().emit_diagnostics {
+-        use crate::diagnostics::{get_line, Diagnostic, Level, Slice};
+-        use std::borrow::Cow;
+-
+-        let mut slice = Slice::default();
+-        let mut source = Cow::from(macro_name);
+-
+-        let (file, line, col, _) = _location.location();
+-        if let Some(filename) = file.name() {
+-            if let Ok(Some(code)) = get_line(&filename, line) {
+-                source = code.into();
+-            }
+-            slice.with_location(filename, line, col);
+-        }
+-
+-        slice.with_source(source);
+-
+-        Diagnostic::default()
+-            .with_title("Duplicated macro definition.", Level::Warning)
+-            .add_slice(slice)
+-            .add_annotation("This macro had a duplicate.", Level::Note)
+-            .display();
+-    }
+-}
+-
+ #[cfg(test)]
+ mod macro_value_tests {
+     use super::{
+-        evaluate_macro, EvalResult, MacroValue, MacroValues, Number, Token,
+-        TokenKind,
++        evaluate_macro, macro_values, EvalResult, MacroValue, MacroValues,
++        Number, Token, TokenKind,
+     };
+ 
+     /// The tokens of `text`, which has a space between each two.
+@@ -1227,4 +1311,118 @@ mod macro_value_tests {
+             }
+         }
+     }
++
++    /// The value of each macro of `definitions`, its name and its replacement
++    /// list, and how often each was evaluated.
++    fn values(definitions: &[&str]) -> Vec<(Option<EvalResult>, usize)> {
++        let definitions: Vec<_> =
++            definitions.iter().map(|text| tokens(text)).collect();
++        let mut evaluations = vec![0; definitions.len()];
++        let values = macro_values(&definitions, |index, tokens, operands| {
++            evaluations[index] += 1;
++            evaluate_macro(tokens, operands, true)
++        });
++        values
++            .into_iter()
++            .map(|value| value.map(EvalResult::from))
++            .zip(evaluations)
++            .collect()
++    }
++
++    fn int(value: i64) -> (Option<EvalResult>, usize) {
++        (Some(EvalResult::Int(std::num::Wrapping(value))), 1)
++    }
++
++    #[test]
++    fn a_macro_is_replaced_by_its_tokens() {
++        let expected = [int(7), int(3)];
++        assert_eq!(values(&["A ( B * 3 )", "B 1 + 2"]), expected);
++        assert_eq!(values(&["B 1 + 2", "A ( B * 3 )"])[1], expected[0]);
++        assert_eq!(values(&["A B * 3", "B ( 1 + 2 )"])[0], int(9));
++        assert_eq!(values(&["A 7 SUB 2", "SUB -", "E", "F E 1"])[0], int(5));
++        assert_eq!(values(&["A ( 1 ) + ( 2 )", "B A * 3"])[1], int(7));
++    }
++
++    #[test]
++    fn a_name_inside_its_own_expansion_has_no_value() {
++        for definitions in [
++            &["A A"][..],
++            &["A B", "B A"],
++            &["A ( B + 1 )", "B ( C )", "C A + 1"],
++        ] {
++            for value in values(definitions) {
++                assert_eq!(value, (None, 1), "{definitions:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn a_zero_defined_later_divides_nothing() {
++        for definition in ["A 1 / ZERO", "A 1 / ( 4 / ZERO )"] {
++            let found = values(&[definition, "ZERO 0"]);
++            assert_eq!(found[0], (None, 1), "{definition}");
++        }
++        assert_eq!(
++            values(&["A 1.0 / ZERO", "ZERO 0"])[0],
++            (Some(EvalResult::Float(f64::INFINITY)), 1)
++        );
++    }
++
++    #[test]
++    fn each_macro_is_evaluated_once() {
++        let found = values(&[
++            "HALF WHOLE / 2.0",
++            "NAN_USER ( NOT_A_NUMBER + 1 )",
++            "NOT_A_NUMBER ( 0.0 / 0.0 )",
++            "WHOLE 3.0",
++        ]);
++        assert_eq!(found[0], (Some(EvalResult::Float(1.5)), 1));
++        assert_eq!(found[3], (Some(EvalResult::Float(3.0)), 1));
++        for (value, evaluations) in &found[1..3] {
++            assert!(
++                matches!(value, Some(EvalResult::Float(v)) if v.is_nan()),
++                "{value:?}"
++            );
++            assert_eq!(*evaluations, 1);
++        }
++    }
++
++    /// Neither a long chain, in either order, nor macros doubling at each
++    /// step exhaust the stack or memory.
++    #[test]
++    fn long_and_doubling_chains_end() {
++        let mut chain: Vec<String> = (1..5000)
++            .map(|n| format!("C{n} ( C{} + 1 )", n - 1))
++            .collect();
++        chain.insert(0, "C0 0".into());
++        let mut definitions: Vec<&str> =
++            chain.iter().map(String::as_str).collect();
++        assert_eq!(values(&definitions)[4999], int(4999));
++        definitions.reverse();
++        assert_eq!(values(&definitions)[0], int(4999));
++
++        let mut doubling: Vec<String> = (1..64)
++            .map(|n| format!("D{n} D{0} + D{0}", n - 1))
++            .collect();
++        doubling.insert(0, "D0 1".into());
++        let definitions: Vec<&str> =
++            doubling.iter().map(String::as_str).collect();
++        let found = values(&definitions);
++        for (index, value) in [(10, 1 << 10), (13, 1 << 13)] {
++            assert_eq!(found[index], int(value));
++        }
++        // From here on the expansion is too long. C++ has no value for the
++        // `int`s which overflow.
++        for index in [14, 15, 30, 40, 62] {
++            assert_eq!(found[index], int(1 << index));
++        }
++
++        doubling[0] = "D0 1U".into();
++        let definitions: Vec<&str> =
++            doubling.iter().map(String::as_str).collect();
++        let found = values(&definitions);
++        assert_eq!(found[14], int(1 << 14));
++        assert_eq!(found[31], int(1 << 31));
++        assert_eq!(found[40], int(0));
++    }
+ }
+diff --git a/lib.rs b/lib.rs
+index 0ec3268..dd4aef3 100644
+--- a/lib.rs
++++ b/lib.rs
+@@ -1198,7 +1198,23 @@ fn parse(context: &mut BindgenContext) -> Result<(), BindgenError> {
+ 
+     let root = context.root_module();
+     context.with_module(root, |ctx| {
+-        cursor.visit_sorted(ctx, |ctx, child| parse_one(ctx, child, None));
++        // Macros first, as libclang visits them too: a macro is read once every
++        // definition is known, and its constant precedes the declarations.
++        cursor.visit_sorted(ctx, |ctx, child| {
++            if child.kind() == CXCursor_MacroDefinition {
++                if filter_builtins(ctx, &child) {
++                    parse_one(ctx, child, None);
++                } else {
++                    ctx.note_predefined_macro(child);
++                }
++            }
++        });
++        ir::var::parse_macro_definitions(ctx);
++        cursor.visit_sorted(ctx, |ctx, child| {
++            if child.kind() != CXCursor_MacroDefinition {
++                parse_one(ctx, child, None);
++            }
++        });
+     });
+ 
+     assert_eq!(
