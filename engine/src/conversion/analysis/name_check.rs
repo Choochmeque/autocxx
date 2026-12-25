@@ -35,6 +35,7 @@ use super::fun::FnPhase;
 pub fn check_names(
     apis: ApiVec<FnPhase>,
     names: &mut NameIndex,
+    namespace_spellings: &NamespaceSpellings,
     utilities: bool,
 ) -> (ApiVec<FnPhase>, BridgeTypeNames) {
     // If any items have names which can't be represented by cxx,
@@ -46,7 +47,7 @@ pub fn check_names(
     let mut intermediate = ApiVec::new();
     convert_item_apis(apis, &mut intermediate, |api| {
         refuse_namespaces_reserved_for_bindings(api.name().get_namespace(), utilities)?;
-        check_item_name(api, utilities)
+        check_item_name(api, namespace_spellings, utilities)
     });
     finish_check_names(intermediate, names)
 }
@@ -78,6 +79,7 @@ fn refuse_namespaces_reserved_for_bindings(
 
 fn check_item_name(
     api: Api<FnPhase>,
+    namespace_spellings: &NamespaceSpellings,
     utilities: bool,
 ) -> Result<Box<dyn Iterator<Item = Api<FnPhase>>>, ConvertErrorFromCpp> {
     match api {
@@ -86,7 +88,7 @@ fn check_item_name(
         | Api::OpaqueTypedef { ref name, .. }
         | Api::Enum { ref name, .. }
         | Api::Struct { ref name, .. } => {
-            check_type_name(name)?;
+            check_type_name(name, namespace_spellings)?;
             let id = name.name.get_final_item();
             if utilities && generated_names::STRING_UTILITY_TRAITS.contains(&id) {
                 return Err(ConvertErrorFromCpp::InvalidIdent(
@@ -96,7 +98,7 @@ fn check_item_name(
             Ok(Box::new(std::iter::once(api)))
         }
         Api::Static { ref name, .. } | Api::Const { ref name, .. } => {
-            check_value_name_ok_for_cxx(name)?;
+            check_value_name_ok_for_cxx(name, namespace_spellings)?;
             refuse_names_reserved_for_generated_ones(name)?;
             Ok(Box::new(std::iter::once(api)))
         }
@@ -105,8 +107,8 @@ fn check_item_name(
             ref superclass,
             ..
         } => {
-            check_name_ok_for_cxx(&name.name)?;
-            check_name_ok_for_cxx(superclass)?;
+            check_name_ok_for_cxx(&name.name, namespace_spellings)?;
+            check_name_ok_for_cxx(superclass, namespace_spellings)?;
             Ok(Box::new(std::iter::once(api)))
         }
         Api::Function {
@@ -116,7 +118,7 @@ fn check_item_name(
             // the function analysis does an equivalent check. Instead of just rejecting
             // the function, it creates a wrapper function instead with a more
             // palatable name. That's preferable to rejecting the API entirely.
-            check_value_name_ok_for_cxx(name)?;
+            check_value_name_ok_for_cxx(name, namespace_spellings)?;
             if matches!(fun.provenance, Provenance::Bindgen) {
                 refuse_names_reserved_for_generated_ones(name)?;
             }
@@ -173,8 +175,11 @@ fn finish_check_names(
 
 /// Whether cxx can represent the name of a type, as C++ and as Rust spell
 /// it.
-pub fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
-    check_name_ok_for_cxx(&name.name)?;
+pub fn check_type_name(
+    name: &ApiName,
+    namespace_spellings: &NamespaceSpellings,
+) -> Result<(), ConvertErrorFromCpp> {
+    check_name_ok_for_cxx(&name.name, namespace_spellings)?;
     refuse_names_reserved_for_generated_ones(name)?;
     if let Some(cpp_name) = name.cpp_name_if_present() {
         // The C++ name might itself be outer_type::inner_type and thus may
@@ -242,8 +247,11 @@ fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), Conver
 /// Whether cxx can represent `name`: its namespace as
 /// [`check_namespace_ok_for_cxx`] asks, and its own name as Rust and C++
 /// spell it alike in the bridge.
-fn check_name_ok_for_cxx(name: &QualifiedName) -> Result<(), ConvertErrorFromCpp> {
-    check_namespace_ok_for_cxx(name.get_namespace())?;
+fn check_name_ok_for_cxx(
+    name: &QualifiedName,
+    namespace_spellings: &NamespaceSpellings,
+) -> Result<(), ConvertErrorFromCpp> {
+    check_namespace_ok_for_cxx(name.get_namespace(), namespace_spellings)?;
     validate_ident_ok_for_cxx(name.get_final_item()).map_err(ConvertErrorFromCpp::InvalidIdent)
 }
 
@@ -251,21 +259,36 @@ fn check_name_ok_for_cxx(name: &QualifiedName) -> Result<(), ConvertErrorFromCpp
 /// cxx is given under the Rust name bindgen escaped: a function enters the
 /// bridge under a name of autocxx's choosing, if at all, and a variable or
 /// constant reaches C++ alone.
-fn check_value_name_ok_for_cxx(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
-    check_namespace_ok_for_cxx(name.name.get_namespace())?;
+fn check_value_name_ok_for_cxx(
+    name: &ApiName,
+    namespace_spellings: &NamespaceSpellings,
+) -> Result<(), ConvertErrorFromCpp> {
+    check_namespace_ok_for_cxx(name.name.get_namespace(), namespace_spellings)?;
     check_escaped_spelling_ok_for_cxx(name.name.get_final_item())
 }
 
 /// Whether a namespace can be represented: each Rust module as bindgen names
-/// it, and each segment of the path cxx is given as C++ writes it.
-fn check_namespace_ok_for_cxx(ns: &Namespace) -> Result<(), ConvertErrorFromCpp> {
-    ns.iter().try_for_each(check_escaped_spelling_ok_for_cxx)
+/// it, and each segment of the path cxx is given as C++ writes it. That path is
+/// the recorded one, since bindgen has one module name for `_` and `__`.
+fn check_namespace_ok_for_cxx(
+    ns: &Namespace,
+    namespace_spellings: &NamespaceSpellings,
+) -> Result<(), ConvertErrorFromCpp> {
+    ns.iter()
+        .try_for_each(validate_str_ok_for_rust)
+        .and_then(|()| {
+            namespace_spellings
+                .cpp_path(ns)
+                .split("::")
+                .try_for_each(validate_cpp_spelling_ok_for_cxx)
+        })
+        .map_err(ConvertErrorFromCpp::InvalidIdent)
 }
 
 /// Whether `rust_name` is a name Rust can write and the C++ name bindgen
 /// escaped into it one cxx accepts. bindgen's escapes are read back by their
-/// rule, which is exact for `__`: C++ reserves that name ([lex.name]/3), so
-/// bindgen's `__` is C++'s `_`.
+/// rule, which takes `__` for C++'s `_`. A function C++ itself calls `__` is
+/// refused with its bridge name.
 fn check_escaped_spelling_ok_for_cxx(rust_name: &str) -> Result<(), ConvertErrorFromCpp> {
     validate_str_ok_for_rust(rust_name)
         .and_then(|()| {

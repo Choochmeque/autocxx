@@ -601,8 +601,12 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
-                let (analyzed_apis, bridge_type_names) =
-                    check_names(analyzed_apis, &mut names, !self.config.exclude_utilities());
+                let (analyzed_apis, bridge_type_names) = check_names(
+                    analyzed_apis,
+                    &mut names,
+                    &parse_observations.namespace_spellings,
+                    !self.config.exclude_utilities(),
+                );
                 let using_reexports = analysis::using_reexports::using_reexports(
                     self.config,
                     parse_callback_results.usings(),
