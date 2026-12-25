@@ -62051,6 +62051,41 @@ fn test_trailing_member_comments_lose_their_marker() {
     );
 }
 
+/// Through a using-declaration the parameter keeps its dedicated note on the
+/// two struct ABIs, whatever libclang hands over: the typedef, or the record
+/// it names, which AAPCS64 calls `std::__va_list` and newer libclang reports
+/// as `__va_list` at the top level. No struct of the record is emitted.
+#[test]
+fn test_va_list_through_a_using_declaration_keeps_its_note() {
+    for triple in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+        let hdr = indoc! {"
+            #include <stdarg.h>
+            namespace mystd { using ::va_list; }
+            struct G {
+                void take(mystd::va_list ap) { (void)ap; }
+                int n;
+            };
+        "};
+        run_test_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&["G"], &[], None),
+            make_bindgen_only_clang_arg_adder(&[&format!("--target={triple}")]),
+            Some(make_checks_without_building(vec![
+                make_string_finder(vec![
+                    "va_list is not bound by autocxx on any target".to_string()
+                ]),
+                make_string_absence_finder(vec![
+                    "struct __va_list".to_string(),
+                    "Names containing __".to_string(),
+                ]),
+            ])),
+            None,
+        );
+    }
+}
+
 #[test]
 fn test_badly_named_alloc() {
     let hdr = indoc! {"
