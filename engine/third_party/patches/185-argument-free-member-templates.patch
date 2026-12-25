@@ -33,10 +33,10 @@ the AST and so does not depend on macros.
 The generated code is unchanged.
 
 diff --git a/callbacks.rs b/callbacks.rs
-index 8a1d262..1897d44 100644
+index f6f0e88..ae9ca91 100644
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -2073,6 +2073,41 @@ pub struct MemberFunctionTemplateInfo<'a> {
+@@ -2081,6 +2081,41 @@ pub struct MemberFunctionTemplateInfo<'a> {
      /// supply them. A parameter pack counts as the one parameter C++ declared
      /// it as, whatever number of arguments it goes on to take.
      pub template_parameters: usize,
@@ -79,7 +79,7 @@ index 8a1d262..1897d44 100644
  
  /// What [`ParseCallbacks::denote_conversion_function`] reports about one
 diff --git a/clang.rs b/clang.rs
-index 7be7ce4..3d6da6a 100644
+index 349d8b3..3e567ba 100644
 --- a/clang.rs
 +++ b/clang.rs
 @@ -209,6 +209,15 @@ impl Cursor {
@@ -99,10 +99,10 @@ index 7be7ce4..3d6da6a 100644
      ///
      /// This is not necessarily a valid identifier. It includes extra
 diff --git a/codegen/mod.rs b/codegen/mod.rs
-index 66442e9..078a197 100644
+index 52b6e65..0386609 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -9133,6 +9133,11 @@ pub(crate) mod utils {
+@@ -9143,6 +9143,11 @@ pub(crate) mod utils {
                          is_const: member.is_const(),
                          visibility: member.visibility(),
                          template_parameters: member.template_parameters(),
@@ -115,7 +115,7 @@ index 66442e9..078a197 100644
                  );
              });
 diff --git a/ir/comp.rs b/ir/comp.rs
-index acb6558..168e08b 100644
+index acb6558..590a670 100644
 --- a/ir/comp.rs
 +++ b/ir/comp.rs
 @@ -16,9 +16,8 @@ use super::traversal::{EdgeKind, Trace, Tracer};
@@ -237,7 +237,7 @@ index acb6558..168e08b 100644
  }
  
  impl MemberFunctionTemplate {
-@@ -1080,19 +1179,83 @@ impl MemberFunctionTemplate {
+@@ -1080,19 +1179,88 @@ impl MemberFunctionTemplate {
              clang_sys::CXCursor_Constructor => MethodKind::Constructor,
              _ => return None,
          };
@@ -294,11 +294,16 @@ index acb6558..168e08b 100644
 +            template_parameters
 +                .iter()
 +                .any(|parameter| may_fail_to_exist(parameter, &own)) ||
-+            (callable_without_arguments &&
-+                parameters.iter().any(|parameter| {
++            // The type of a parameter the call leaves to its default, which may
++            // not exist for what is deduced elsewhere.
++            parameters
++                .iter()
++                .skip(if callable_without_arguments { 0 } else { 1 })
++                .filter(|_| callable_without_arguments || own_object.is_some())
++                .any(|parameter| {
 +                    !is_pack(parameter) &&
 +                        mentions(&parameter.cur_type().spelling(), &own)
-+                })) ||
++                }) ||
 +            own_object.is_some_and(|(_, certain)| !certain) ||
 +            // Nothing gives it a value.
 +            !template_parameters.iter().all(|parameter| {
@@ -328,7 +333,7 @@ index acb6558..168e08b 100644
          })
      }
  
-@@ -1120,6 +1283,28 @@ impl MemberFunctionTemplate {
+@@ -1120,6 +1288,28 @@ impl MemberFunctionTemplate {
      pub(crate) fn template_parameters(&self) -> usize {
          self.template_parameters
      }
