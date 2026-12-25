@@ -1,0 +1,76 @@
+Subject: Name an enumerator of an unnamed enum in a namespace by its own name
+
+An enumerator of an unnamed enumeration is a member of the scope
+enclosing it ([dcl.enum]/11): `Y` in `namespace n { enum { Y = 2 }; }` is
+`n::Y`. bindgen writes such an enumerator as a constant named after its
+parent as well, `n_Y`, which keeps the name unique where every item is
+written in one module. With C++ namespaces written as Rust modules the
+module already says the namespace, so the constant was `n::n_Y`, a name
+C++ does not have.
+
+The constant of an unnamed enum declared in a namespace is now named by
+the enumerator alone when namespaces are modules. One declared in a class
+keeps the class's name in front, as every member of a class does. The
+constants of a named enum are unchanged.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 4c086b3..02ce4a2 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6170,7 +6170,11 @@ impl CodeGenerator for Enum {
+         let is_toplevel = item.is_toplevel(ctx);
+ 
+         // Used to mangle the constants we generate in the unnamed-enum case.
+-        let parent_canonical_name = if is_toplevel {
++        // An enumerator of an unnamed enum is a member of the scope enclosing
++        // it, and a namespace written as a module already names that scope.
++        let parent_is_module = ctx.options().enable_cxx_namespaces &&
++            ctx.resolve_item(item.parent_id()).is_module();
++        let parent_canonical_name = if is_toplevel || parent_is_module {
+             None
+         } else {
+             Some(item.parent_id().canonical_name(ctx))
+@@ -6214,15 +6218,14 @@ impl CodeGenerator for Enum {
+                 Entry::Occupied(ref entry) => {
+                     if variation.is_rust() {
+                         let variant_name = ctx.rust_mangle(variant.name());
+-                        let mangled_name = if is_toplevel ||
+-                            enum_ty.name().is_some()
++                        let mangled_name = match parent_canonical_name
++                            .as_deref()
++                            .filter(|_| enum_ty.name().is_none())
+                         {
+-                            variant_name
+-                        } else {
+-                            let parent_name =
+-                                parent_canonical_name.as_ref().unwrap();
+-
+-                            Cow::Owned(format!("{parent_name}_{variant_name}"))
++                            None => variant_name,
++                            Some(parent_name) => Cow::Owned(format!(
++                                "{parent_name}_{variant_name}"
++                            )),
+                         };
+ 
+                         let existing_variant_name = entry.get();
+@@ -6277,16 +6280,12 @@ impl CodeGenerator for Enum {
+                     if (variation.is_rust() && enum_ty.name().is_none()) ||
+                         variant.force_constification()
+                     {
+-                        let mangled_name = if is_toplevel {
+-                            variant_name.clone()
+-                        } else {
+-                            let parent_name =
+-                                parent_canonical_name.as_ref().unwrap();
+-
+-                            Ident::new(
++                        let mangled_name = match &parent_canonical_name {
++                            None => variant_name.clone(),
++                            Some(parent_name) => Ident::new(
+                                 &format!("{parent_name}_{variant_name}"),
+                                 Span::call_site(),
+-                            )
++                            ),
+                         };
+ 
+                         add_constant(

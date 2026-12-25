@@ -289,7 +289,10 @@ What you get:
 * The enumerators of an anonymous enum are constants of its integer type. One
   declared inside a class is named after the class: `LOW` in `struct A { enum {
   LOW }; }` is `ffi::A_LOW`. Each one is asked for by that name, as in
-  `generate!("A_LOW")`: generating `A` does not bring them.
+  `generate!("A_LOW")`: generating `A` does not bring them. One declared in a
+  namespace keeps its own name in that namespace: `Y` in `namespace n { enum {
+  Y }; }` is `ffi::n::Y`, asked for as `generate!("n::Y")`. One which hides a
+  class of its name leaves the name to the class and is left out with a note.
 * An enum declared inside a class template is not bound. Each specialization
   has an enum of its own: `S<int>::E` and `S<char>::E` are two types. `S::E`
   names none. So `generate!("S::E")` is an error saying why. A function naming
