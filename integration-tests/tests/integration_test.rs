@@ -69437,15 +69437,12 @@ fn test_const_member_of_const_default_constructible_type_keeps_default_construct
         struct cd_SG { const cd_G g; };
         struct cd_N { const cd_D d; int y = 19; };
         struct cd_SN { const cd_N n; };
-        struct cd_Empty {};
-        struct cd_SE { const cd_Empty e; int z = 23; };
         inline int cd_read_c(const cd_SC& s) { return s.c.x; }
         inline int cd_read_d(const cd_SD& s) { return s.d.x; }
         inline int cd_read_p(const cd_SP& s) { return s.p[0].x + s.p[1].x; }
         inline int cd_read_b(const cd_SB& s) { return s.b.x; }
         inline int cd_read_g(const cd_SG& s) { return s.g.x; }
         inline int cd_read_n(const cd_SN& s) { return s.n.d.x + s.n.y; }
-        inline int cd_read_e(const cd_SE& s) { return s.z; }
     "};
     let rs = quote! {
         assert_eq!(ffi::cd_read_c(&ffi::cd_SC::new().within_unique_ptr()), autocxx::c_int(7));
@@ -69454,7 +69451,6 @@ fn test_const_member_of_const_default_constructible_type_keeps_default_construct
         assert_eq!(ffi::cd_read_b(&ffi::cd_SB::new().within_unique_ptr()), autocxx::c_int(7));
         assert_eq!(ffi::cd_read_g(&ffi::cd_SG::new().within_unique_ptr()), autocxx::c_int(17));
         assert_eq!(ffi::cd_read_n(&ffi::cd_SN::new().within_unique_ptr()), autocxx::c_int(30));
-        assert_eq!(ffi::cd_read_e(&ffi::cd_SE::new().within_unique_ptr()), autocxx::c_int(23));
     };
     run_test(
         "",
@@ -69467,14 +69463,12 @@ fn test_const_member_of_const_default_constructible_type_keeps_default_construct
             "cd_SB",
             "cd_SG",
             "cd_SN",
-            "cd_SE",
             "cd_read_c",
             "cd_read_d",
             "cd_read_p",
             "cd_read_b",
             "cd_read_g",
             "cd_read_n",
-            "cd_read_e",
         ],
         &[],
     );
@@ -69539,6 +69533,75 @@ fn test_const_member_of_type_leaving_a_member_unset_has_no_default_constructor()
                 .chain(std::iter::once(
                     "C++ gives this type no default constructor, because its `const` field `h` \
                      of type `cd_Hidden` has no accessible default constructor."
+                        .to_string(),
+                ))
+                .collect(),
+        )),
+        None,
+    );
+}
+
+/// GCC refuses the constructor of a class with a `const` member of an empty
+/// type where another member makes that constructor non-trivial, so such a
+/// holder gets a note: for the type itself, an array of it, one deriving from
+/// it, one holding it and a holder without the other member. A type which sets
+/// something beside the empty part keeps the constructor.
+#[test]
+fn test_const_member_of_type_with_nothing_to_set_has_no_default_constructor() {
+    let hdr = indoc! {"
+        struct ce_Empty {};
+        struct ce_Derived : ce_Empty {};
+        struct ce_Nested { ce_Empty e; };
+        struct ce_D { int x = 11; };
+        struct ce_Beside { ce_D d; ce_Empty e; };
+        struct ce_Poly { virtual int f() const { return 5; } };
+        struct ce_S1 { const ce_Empty direct; int z = 1; };
+        struct ce_S2 { const ce_Empty array[2]; int z = 1; };
+        struct ce_S3 { const ce_Derived derived; int z = 1; };
+        struct ce_S4 { const ce_Nested nested; int z = 1; };
+        struct ce_S5 { const ce_Empty alone; };
+        struct ce_S6 { ce_S5 h; int z = 1; };
+        struct ce_K1 { const ce_Beside b; int z = 2; };
+        struct ce_K2 { const ce_Poly p; int z = 3; };
+        inline int ce_read_k1(const ce_K1& s) { return s.b.d.x + s.z; }
+        inline int ce_read_k2(const ce_K2& s) { return s.p.f() + s.z; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ce_read_k1(&ffi::ce_K1::new().within_unique_ptr()), autocxx::c_int(13));
+            assert_eq!(ffi::ce_read_k2(&ffi::ce_K2::new().within_unique_ptr()), autocxx::c_int(8));
+        },
+        directives_from_lists(
+            &[
+                "ce_S1",
+                "ce_S2",
+                "ce_S3",
+                "ce_S4",
+                "ce_S5",
+                "ce_S6",
+                "ce_K1",
+                "ce_K2",
+                "ce_read_k1",
+                "ce_read_k2",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_string_finder(
+            ["direct", "array", "derived", "nested", "alone"]
+                .iter()
+                .map(|field| {
+                    format!(
+                        "autocxx has not given this type a default constructor, because its \
+                         field `{field}` is `const`"
+                    )
+                })
+                .chain(std::iter::once(
+                    "A type with nothing to give a value to is not counted, because compilers \
+                     differ on it."
                         .to_string(),
                 ))
                 .collect(),
