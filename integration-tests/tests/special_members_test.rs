@@ -1181,3 +1181,258 @@ fn test_special_members_of_a_function_member() {
         &[],
     );
 }
+
+/// A class declaring a destructor, or a copy constructor of its own, has no
+/// move constructor, and moving it selects the copy constructor. So a class
+/// holding one, or deriving from one, still has the move constructor C++
+/// declares, which copies that member ([class.copy.ctor]/8, /10).
+#[test]
+fn test_implicit_move_with_a_copy_only_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_CopyOnly {
+            sm_CopyOnly() : v(11) {}
+            sm_CopyOnly(const sm_CopyOnly& other) : v(other.v), copies(other.copies + 1) {}
+            int32_t v;
+            int32_t copies = 0;
+        };
+        struct sm_HoldsCopyOnly {
+            sm_CopyOnly c;
+            int32_t get() const { return c.v; }
+            int32_t copies() const { return c.copies; }
+        };
+        struct sm_DtorOnly { sm_DtorOnly() {} ~sm_DtorOnly() {} };
+        struct sm_DerivesDtorOnly : sm_DtorOnly { int32_t get() const { return 12; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_HoldsCopyOnly::new().within_unique_ptr().get(), 11);
+            assert_eq!(ffi::sm_DerivesDtorOnly::new().within_unique_ptr().get(), 12);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsCopyOnly: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesDtorOnly: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            let source = ffi::sm_HoldsCopyOnly::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 11);
+            assert_eq!(moved.copies(), 1);
+        },
+        &["sm_HoldsCopyOnly", "sm_DerivesDtorOnly"],
+        &[],
+    );
+}
+
+/// A class whose move constructor is declared deleted cannot be built from
+/// an rvalue: overload resolution selects the deleted move. A class holding
+/// or deriving from one, or from a member whose move constructor is private,
+/// has a defaulted move constructor defined as deleted, which takes no part
+/// in overload resolution ([over.match.funcs]/9), so moving it selects its
+/// copy constructor and it moves where that is callable. The same holds
+/// where the class writes `= default` out, here in a template, as clang warns
+/// of a move defaulted and deleted at once in any other class.
+#[test]
+fn test_moving_past_a_subobject_with_a_deleted_move() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_NoMove {
+            sm_NoMove() {}
+            sm_NoMove(const sm_NoMove&) {}
+            sm_NoMove(sm_NoMove&&) = delete;
+        };
+        struct sm_HoldsNoMove { sm_NoMove m; int32_t get() const { return 13; } };
+        struct sm_DerivesNoMove : sm_NoMove { int32_t get() const { return 15; } };
+        template <typename T> struct sm_DefMove {
+            sm_DefMove() {}
+            sm_DefMove(const sm_DefMove&) = default;
+            sm_DefMove(sm_DefMove&&) = default;
+            T m;
+        };
+        struct sm_DerivesDefMove : sm_DefMove<sm_NoMove> { int32_t get() const { return 14; } };
+        struct sm_HoldsDefMove { sm_DefMove<sm_NoMove> m; int32_t get() const { return 21; } };
+        struct sm_PrivMove {
+            sm_PrivMove() {}
+            sm_PrivMove(const sm_PrivMove&) {}
+        private:
+            sm_PrivMove(sm_PrivMove&&) {}
+        };
+        struct sm_HoldsPrivMove { sm_PrivMove m; int32_t get() const { return 16; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_impl_all!(ffi::sm_NoMove: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_NoMove: autocxx::moveit::MoveNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsNoMove: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesNoMove: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesDefMove: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsDefMove: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsPrivMove: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            let source = ffi::sm_HoldsNoMove::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 13);
+            let source = ffi::sm_DerivesNoMove::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 15);
+            let source = ffi::sm_DerivesDefMove::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 14);
+            let source = ffi::sm_HoldsDefMove::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 21);
+            let source = ffi::sm_HoldsPrivMove::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 16);
+        },
+        &[
+            "sm_NoMove",
+            "sm_HoldsNoMove",
+            "sm_DerivesNoMove",
+            "sm_DerivesDefMove",
+            "sm_HoldsDefMove",
+            "sm_HoldsPrivMove",
+        ],
+        &[],
+    );
+}
+
+/// A base which declares a copy constructor and no move constructor is moved
+/// by its copy constructor where the derived class may call it: a protected
+/// one or a public defaulted one. So a class deriving from such a base and
+/// holding a `std::unique_ptr` is movable, though not copyable
+/// ([class.copy.ctor]/10, /14). A member's protected copy constructor is no
+/// use to the class holding it, and one taking `const volatile T&` is none to
+/// any class, as it binds to no rvalue ([dcl.init.ref]/5).
+#[test]
+fn test_implicit_move_through_a_copy_only_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct sm_ProtCopy {
+            sm_ProtCopy() {}
+        protected:
+            sm_ProtCopy(const sm_ProtCopy&) {}
+        };
+        struct sm_DerivesProtCopy : sm_ProtCopy {
+            std::unique_ptr<int32_t> p;
+            int32_t get() const { return 17; }
+        };
+        struct sm_DefCopy {
+            sm_DefCopy() {}
+            sm_DefCopy(const sm_DefCopy&) = default;
+        };
+        struct sm_DerivesDefCopy : sm_DefCopy {
+            std::unique_ptr<int32_t> p;
+            int32_t get() const { return 18; }
+        };
+        struct sm_ProtDefCopy {
+            sm_ProtDefCopy() {}
+        protected:
+            sm_ProtDefCopy(const sm_ProtDefCopy&) = default;
+        };
+        struct sm_DerivesProtDefCopy : sm_ProtDefCopy {
+            std::unique_ptr<int32_t> p;
+            int32_t get() const { return 19; }
+        };
+        struct sm_HoldsProtCopy { sm_ProtCopy m; };
+        template <typename T> struct sm_VolCopy {
+            sm_VolCopy() {}
+            sm_VolCopy(const volatile sm_VolCopy&) {}
+            T value{};
+        };
+        struct sm_DerivesVolCopy : sm_VolCopy<int32_t> { std::unique_ptr<int32_t> p; };
+        struct sm_HoldsVolCopy { sm_VolCopy<int32_t> m; std::unique_ptr<int32_t> p; };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_impl_all!(ffi::sm_DerivesProtCopy: autocxx::moveit::MoveNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesDefCopy: autocxx::moveit::MoveNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesProtDefCopy: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesProtCopy: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesDefCopy: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesProtDefCopy: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsProtCopy: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesVolCopy: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsVolCopy: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            let source = ffi::sm_DerivesProtCopy::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 17);
+            let source = ffi::sm_DerivesDefCopy::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 18);
+            let source = ffi::sm_DerivesProtDefCopy::new().within_box();
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 19);
+        },
+        &[
+            "sm_DerivesProtCopy",
+            "sm_DerivesDefCopy",
+            "sm_DerivesProtDefCopy",
+            "sm_HoldsProtCopy",
+            "sm_DerivesVolCopy",
+            "sm_HoldsVolCopy",
+        ],
+        &[],
+    );
+}
+
+/// The copy constructor stands in for no move where a constructor template
+/// may bind the rvalue more closely, as `T(U&&)` does ([over.ics.rank]/3.2.3),
+/// or where a private defaulted move constructor may be there after all: the
+/// `volatile` member of `sm_PrivDefMove` has a constructor which moves it.
+#[test]
+fn test_no_implicit_move_where_another_constructor_may_be_picked() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct sm_TplMove {
+            sm_TplMove() {}
+            sm_TplMove(const sm_TplMove&) {}
+            template <typename U> sm_TplMove(U&&) = delete;
+        };
+        struct sm_HoldsTplMove { sm_TplMove m; std::unique_ptr<int32_t> p; };
+        struct sm_DerivesTplMove : sm_TplMove { std::unique_ptr<int32_t> p; };
+        struct sm_TplMissing {
+            sm_TplMissing() {}
+            sm_TplMissing(const sm_TplMissing&) {}
+            template <typename U> sm_TplMissing(U&& other) : v(other.missing()) {}
+            int32_t v = 0;
+        };
+        struct sm_HoldsTplMissing { sm_TplMissing m; std::unique_ptr<int32_t> p; };
+        struct sm_VolMove {
+            sm_VolMove() {}
+            sm_VolMove(const volatile sm_VolMove&) {}
+            sm_VolMove(volatile sm_VolMove&&) {}
+        };
+        class sm_PrivDefMove {
+        public:
+            sm_PrivDefMove() {}
+            sm_PrivDefMove(const sm_PrivDefMove&) = default;
+            volatile sm_VolMove v;
+        private:
+            sm_PrivDefMove(sm_PrivDefMove&&) = default;
+        };
+        struct sm_HoldsPrivDefMove { sm_PrivDefMove m; std::unique_ptr<int32_t> p; };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsTplMove: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesTplMove: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsTplMissing: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_PrivDefMove: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsPrivDefMove: autocxx::moveit::MoveNew);
+        },
+        &[
+            "sm_HoldsTplMove",
+            "sm_DerivesTplMove",
+            "sm_HoldsTplMissing",
+            "sm_PrivDefMove",
+            "sm_HoldsPrivDefMove",
+        ],
+        &[],
+    );
+}

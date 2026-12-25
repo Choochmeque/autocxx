@@ -1297,6 +1297,16 @@ a `std::vector` whose own element can be copied, or a type whose copy
 constructor `autocxx` found callable. C++ declares the vector's copy
 constructor whatever the element, but calling it copies each element.
 
+A member or base which declares a copy constructor and no move constructor is
+moved by its copy constructor, so the class holding it still gets `MoveNew`. A
+base's copy constructor serves where the derived class may call it, protected
+included. A class whose defaulted move constructor C++ defines as deleted,
+because a member or base cannot be moved, is moved by its copy constructor
+too: overload resolution ignores such a move constructor. Neither counts
+where the class being moved declares a constructor template which may take the
+object ahead of its copy constructor: a class holding or deriving from one gets
+no `MoveNew` through it.
+
 A `const` member with a default member initializer (`const int x = 5;`)
 keeps the default constructor which C++ would otherwise delete, and `autocxx`
 binds it. So does a `const` member of a class type which gives itself a value
