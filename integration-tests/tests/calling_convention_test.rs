@@ -14,6 +14,7 @@ use crate::code_checkers::{
 };
 use autocxx_integration_tests::{
     directives_from_lists, run_test_ex, run_test_expect_fail_with_error_modified,
+    run_test_expect_fail_with_errors_ex,
 };
 use indoc::indoc;
 use quote::quote;
@@ -374,6 +375,42 @@ fn test_subclass_of_class_with_other_convention_destructor() {
             }
         }),
     );
+}
+
+/// Nor is a subclass of a class whose destructor of the other convention no
+/// generated code can call, deleted or inline without a definition: the
+/// directive is refused rather than the peer declared without the convention
+/// its destructor must repeat.
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    not(target_env = "msvc")
+))]
+#[test]
+fn test_subclass_of_class_with_uncallable_other_convention_destructor_refused() {
+    for destructor in [
+        "virtual FX_OTHER ~fx_U() = delete;",
+        "virtual FX_OTHER inline ~fx_U();",
+    ] {
+        let hdr = format!(
+            "{OTHER_CONVENTION_MACRO}class fx_U {{\npublic:\n    fx_U() {{}}\n    virtual int FX_OTHER u() const {{ return 1; }}\n    {destructor}\n}};\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { subclass!("fx_U", MyU) },
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                pub struct MyU;
+                impl ffi::fx_U_methods for MyU {}
+            }),
+            &[
+                "The 'subclass' directive for 'MyU' cannot be obeyed",
+                "no generated code can call its destructor",
+            ],
+        );
+    }
 }
 
 /// Every kind of function autocxx calls by name, declared `FX_CC`.
