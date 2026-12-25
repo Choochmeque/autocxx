@@ -8,7 +8,7 @@
 
 use crate::conversion::generated_names;
 use crate::conversion::name_index::{first_free_by, Entry, Kind, NameIndex, Phase, Scope};
-use crate::types::{validate_ident_ok_for_cxx, Namespace};
+use crate::types::Namespace;
 use std::collections::HashMap;
 
 /// Numbers the names functions take in the bridge. The names themselves live
@@ -42,10 +42,6 @@ impl BridgeNameTracker {
     ///
     /// Every name handed out, numbered ones included, is given in the index:
     /// a real function may be called what another's numbering produces.
-    ///
-    /// A name cxx refuses is never used as it is: bindgen's `__` for a
-    /// function C++ calls `_` takes the qualified form, which joins it
-    /// without a `__`.
     pub fn get_unique_cxx_bridge_name(
         &mut self,
         names: &mut NameIndex,
@@ -59,12 +55,25 @@ impl BridgeNameTracker {
         } else {
             found_name
         };
-        if validate_ident_ok_for_cxx(found_name).is_ok()
-            && names.give(&Scope::Bridge, found_name, entry.clone())
-        {
+        if names.give(&Scope::Bridge, found_name, entry) {
             // Oh, good, we can use this function name as-is.
             return found_name.to_string();
         }
+        self.get_qualified_cxx_bridge_name(names, type_name, found_name, ns)
+    }
+
+    /// The name [`Self::get_unique_cxx_bridge_name`] falls back on: the
+    /// function's own behind its namespace and type, with a number where that
+    /// is taken. The parts are joined without a `__`, so bindgen's `__` for a
+    /// function C++ calls `_`, which cxx refuses, becomes `ns_`.
+    pub fn get_qualified_cxx_bridge_name(
+        &mut self,
+        names: &mut NameIndex,
+        type_name: Option<&str>,
+        found_name: &str,
+        ns: &Namespace,
+    ) -> String {
+        let entry = Entry::generated(Kind::Function, Phase::Functions);
         let type_name = type_name.map(std::string::ToString::to_string);
         let prefix = generated_names::join_without_double_underscores(
             ns.iter()
@@ -219,11 +228,11 @@ mod tests {
         let mut names = NameIndex::default();
         let ns = Namespace::from_user_input("ns");
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(&mut names, None, "__", &ns),
+            bnt.get_qualified_cxx_bridge_name(&mut names, None, "__", &ns),
             "ns_"
         );
         assert_eq!(
-            bnt.get_unique_cxx_bridge_name(&mut names, Some("Ty"), "__", &Namespace::new()),
+            bnt.get_qualified_cxx_bridge_name(&mut names, Some("Ty"), "__", &Namespace::new()),
             "Ty_"
         );
     }

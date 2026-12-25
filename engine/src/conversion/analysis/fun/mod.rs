@@ -1829,14 +1829,26 @@ impl<'a> FnAnalyzer<'a> {
         Ok(annotated)
     }
 
+    /// The name of a function in the bridge. One cxx refuses only as bindgen
+    /// spells it, such as `__` for C++'s `_`, is qualified. One C++ itself
+    /// spells with a `__` is kept, so that the function is refused: a library
+    /// declares such names for itself and not in every version.
     fn get_cxx_bridge_name(
         &mut self,
         type_name: Option<&str>,
         found_name: &str,
+        cpp_name: Option<&CppOriginalName>,
         ns: &Namespace,
     ) -> String {
-        self.bridge_name_tracker
-            .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
+        let refused_as_spelled_by_bindgen = validate_ident_ok_for_cxx(found_name).is_err()
+            && cpp_name.is_none_or(|name| refuse_double_underscore(name.for_validation()).is_ok());
+        if refused_as_spelled_by_bindgen {
+            self.bridge_name_tracker
+                .get_qualified_cxx_bridge_name(self.names, type_name, found_name, ns)
+        } else {
+            self.bridge_name_tracker
+                .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
+        }
     }
 
     fn is_on_allowlist(&self, type_name: &QualifiedName) -> bool {
@@ -6312,6 +6324,7 @@ impl<'a> FnAnalyzer<'a> {
                 FnKind::Function => None,
             },
             &rust_name,
+            cpp_original_name,
             ns,
         );
 
