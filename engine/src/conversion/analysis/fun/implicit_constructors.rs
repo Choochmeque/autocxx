@@ -145,8 +145,8 @@ pub enum WhyNoSpecialMember {
     ReferenceField { field: Option<String> },
     /// The class has a `const` field with no default member initializer,
     /// which deletes the default constructor C++ would otherwise have
-    /// declared implicitly - unless the field's type is
-    /// const-default-constructible ([`ItemsFound::const_default_constructible`]).
+    /// declared implicitly - unless the field's type gives itself a value
+    /// ([`DefaultInitialization::GivesValue`]).
     /// Raised also where that could not be shown, which is the safe
     /// direction.
     ///
@@ -249,7 +249,8 @@ impl WhyNoSpecialMember {
                  declares one where default-initializing the field's type gives it a value: \
                  where the type has a default constructor the C++ source provides, or where \
                  each of its members is given a value in turn. autocxx could show neither for \
-                 this field. A constructor written out in the C++ source can initialize the \
+                 this field. A type with nothing to give a value to is not counted, because \
+                 compilers differ on it. A constructor written out in the C++ source can initialize the \
                  field in its member initializer list."
             ),
             Self::ConstField { field: None } => format!(
@@ -258,8 +259,9 @@ impl WhyNoSpecialMember {
                  have no way to give it its one and only value. C++ still declares one where \
                  default-initializing the field's type gives it a value: where the type has a \
                  default constructor the C++ source provides, or where each of its members is \
-                 given a value in turn. autocxx could show neither for this field. A constructor \
-                 written out in the C++ source can initialize the field in its member \
+                 given a value in turn. autocxx could show neither for this field. A type with \
+                 nothing to give a value to is not counted, because compilers differ on it. A \
+                 constructor written out in the C++ source can initialize the field in its member \
                  initializer list."
             ),
             Self::RvalueReferenceField => format!(
@@ -432,9 +434,47 @@ fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
         move_constructible: false,
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: false,
-        const_default_constructible: false,
+        default_initialization: DefaultInitialization::LeavesUnset,
         name: Some(name.clone()),
         why_no_constructors: WhyNoConstructors::default(),
+    }
+}
+
+/// What default-initializing an object of a class does to its value, which
+/// decides whether a `const` member of the class needs an initializer of its
+/// own ([class.default.ctor]/2.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DefaultInitialization {
+    /// Some of it is left without a value, or nothing shows otherwise. Taking
+    /// this for the answer costs a default constructor C++ declares and never
+    /// claims one it deletes.
+    LeavesUnset,
+    /// The class holds nothing which takes a value. C++ calls it
+    /// const-default-constructible ([dcl.init.general]/7), but compilers
+    /// differ on a `const` member of it, so such a member is not relied on.
+    HasNothingToSet,
+    /// It calls a default constructor the class provides, or sets a virtual
+    /// table pointer or the value of some member or base and leaves none
+    /// unset. Every compiler takes a `const` member of the class.
+    GivesValue,
+}
+
+impl DefaultInitialization {
+    /// That of a class whose members and bases have `parts`.
+    fn of_parts(parts: impl Iterator<Item = Self>) -> Self {
+        parts.fold(Self::HasNothingToSet, |whole, part| match (whole, part) {
+            (Self::LeavesUnset, _) | (_, Self::LeavesUnset) => Self::LeavesUnset,
+            (Self::GivesValue, _) | (_, Self::GivesValue) => Self::GivesValue,
+            (Self::HasNothingToSet, Self::HasNothingToSet) => Self::HasNothingToSet,
+        })
+    }
+
+    const fn gives_value_if(gives_value: bool) -> Self {
+        if gives_value {
+            Self::GivesValue
+        } else {
+            Self::LeavesUnset
+        }
     }
 }
 
@@ -489,17 +529,8 @@ pub(super) struct ItemsFound {
     /// unknown.
     pub(super) destructor_is_trivial: bool,
 
-    /// Whether the class is const-default-constructible
-    /// ([dcl.init.general]/7): default-initializing a `const` object of it
-    /// gives the object a value, so a `const` member of it needs no
-    /// initializer of its own ([class.default.ctor]/2.4). It is where
-    /// default-initialization calls a default constructor the class itself
-    /// provides, or where each member has a default member initializer or is
-    /// of such a class and each base is such a class.
-    ///
-    /// `false` where that cannot be shown, which is the safe direction: it
-    /// costs a default constructor C++ declares, never claims one it deletes.
-    pub(super) const_default_constructible: bool,
+    /// What default-initializing an object of the class does to its value.
+    pub(super) default_initialization: DefaultInitialization,
 
     /// The full name of the type. We identify instances by [`QualifiedName`], because that's
     /// the only thing which [`FnKind::Method`] has to tie it to, and that's unique enough for
@@ -803,7 +834,7 @@ pub(super) fn find_constructors_present(
         // Nothing is known of the members, so nothing says destroying one
         // does nothing.
         destructor_is_trivial: false,
-        const_default_constructible: false,
+        default_initialization: DefaultInitialization::LeavesUnset,
         name: Some(name.clone()),
         why_no_constructors: WhyNoConstructors::default(),
     };
@@ -927,7 +958,7 @@ pub(super) fn find_constructors_present(
                         moves_or_destroys_deprecated: false,
                         // An enum is an integer with a name on it.
                         destructor_is_trivial: true,
-                        const_default_constructible: false,
+                        default_initialization: DefaultInitialization::LeavesUnset,
                         name: Some(name.clone()),
                         why_no_constructors: WhyNoConstructors::default(),
                     })
@@ -978,29 +1009,39 @@ pub(super) fn find_constructors_present(
                     .as_deref()
                     .is_some_and(is_never_copied_or_moved)
             };
-            // Whether default-initializing this member gives it a value, as
-            // [dcl.init.general]/7 asks of each member of a class it calls
-            // const-default-constructible, and as a `const` member must.
-            // Only a class type can say so, a scalar being left
-            // indeterminate; a lowered `std::array`, a blob and a type C++
-            // never copies or moves are not asked. A field bindgen adds
-            // stands for no member.
-            let member_gets_a_value = |field_info: &FieldInfo| {
-                field_info.bindgen_synthetic
-                    || field_info.has_default_initializer
-                    || (matches!(
-                        field_info.type_kind,
-                        TypeKind::Regular | TypeKind::SubclassHolder(_)
-                    ) && !field_info.holds_std_array
-                        && !field_info.holds_blob
-                        && !never_copied_or_moved(field_info)
-                        && field_type_name(field_info)
-                            .and_then(|ty| get_items_found(&ty))
-                            .is_some_and(|items_found| items_found.const_default_constructible))
+            // What default-initializing this member does to its value. Only a
+            // class type can say, a scalar being left indeterminate; a
+            // lowered `std::array`, a blob and a type C++ never copies or
+            // moves are not asked. A field bindgen adds stands for no member,
+            // but one of them for a virtual table pointer.
+            let member_default_initialization = |field_info: &FieldInfo| {
+                if field_info.bindgen_synthetic {
+                    if field_info.name.as_deref() == Some("vtable_") {
+                        DefaultInitialization::GivesValue
+                    } else {
+                        DefaultInitialization::HasNothingToSet
+                    }
+                } else if field_info.has_default_initializer {
+                    DefaultInitialization::GivesValue
+                } else if matches!(
+                    field_info.type_kind,
+                    TypeKind::Regular | TypeKind::SubclassHolder(_)
+                ) && !field_info.holds_std_array
+                    && !field_info.holds_blob
+                    && !never_copied_or_moved(field_info)
+                {
+                    field_type_name(field_info)
+                        .and_then(|ty| get_items_found(&ty))
+                        .map_or(DefaultInitialization::LeavesUnset, |items_found| {
+                            items_found.default_initialization
+                        })
+                } else {
+                    DefaultInitialization::LeavesUnset
+                }
             };
             // Default-initialization calls a default constructor the class
             // provides: one it declares, not `= default` on that declaration
-            // and not deleted, which alone makes it const-default-constructible.
+            // and not deleted, which alone gives it a value.
             let provides_default_constructor = matches!(
                 find_explicit(ExplicitKind::DefaultConstructor),
                 Some(ExplicitFound::UserDefined(_))
@@ -1125,7 +1166,7 @@ pub(super) fn find_constructors_present(
                             // Destroying a pointer does not destroy the
                             // pointee; C++ leaves that to whoever owns it.
                             destructor_is_trivial: true,
-                            const_default_constructible: false,
+                            default_initialization: DefaultInitialization::LeavesUnset,
                             name: Some(name.clone()),
                             why_no_constructors: WhyNoConstructors::default(),
                         }),
@@ -1147,7 +1188,7 @@ pub(super) fn find_constructors_present(
                             // As for a pointer: a reference member binds to
                             // something it does not own.
                             destructor_is_trivial: true,
-                            const_default_constructible: false,
+                            default_initialization: DefaultInitialization::LeavesUnset,
                             name: Some(name.clone()),
                             why_no_constructors: WhyNoConstructors::default(),
                         }),
@@ -1312,8 +1353,8 @@ pub(super) fn find_constructors_present(
             // default constructor without its own analysis saying so: the
             // type it qualifies may be default-constructible, but
             // default-initializing a `const` object has to give it a value,
-            // which a scalar is not given and a class is only where it is
-            // const-default-constructible ([class.default.ctor]/2.4). bindgen
+            // which a scalar is not given and a class only where its
+            // [`DefaultInitialization`] says so. bindgen
             // reports the qualifier through its `__bindgen_marker_Const`
             // wrapper, which the type converter strips and records - except on
             // a bitfield, which gets no field of its own type for the marker
@@ -1321,7 +1362,10 @@ pub(super) fn find_constructors_present(
             // instead. A bitfield is a scalar.
             let const_field = field_info
                 .iter()
-                .filter(|field| field.is_const && !member_gets_a_value(field))
+                .filter(|field| {
+                    field.is_const
+                        && member_default_initialization(field) != DefaultInitialization::GivesValue
+                })
                 .map(|field| field.name.clone())
                 .chain(
                     bitfields
@@ -1472,7 +1516,9 @@ pub(super) fn find_constructors_present(
                     destructor_is_trivial: false,
                     // A default constructor the class provides answers
                     // whatever its members are.
-                    const_default_constructible: provides_default_constructor,
+                    default_initialization: DefaultInitialization::gives_value_if(
+                        provides_default_constructor,
+                    ),
                     name: Some(name.clone()),
                     // This is the case google/autocxx#1034 is about: a type
                     // with no constructors at all and, until now, nothing at
@@ -1872,28 +1918,38 @@ pub(super) fn find_constructors_present(
                 // would *not* have served: cxx lets a user promise that trait
                 // by hand, so it says nothing the language guarantees about
                 // the destructor.
-                // Otherwise the class is const-default-constructible where its
-                // default constructor is implicit or `= default` and every
-                // member and base gives itself a value. A union is no
-                // `Api::Struct` here, so neither is a member of one, and an
-                // anonymous union member fails the test as a type not found.
-                // So does a member whose type did not convert, which nothing
-                // shows to give itself a value.
-                let const_default_constructible = provides_default_constructor
-                    || (matches!(
-                        find_explicit(ExplicitKind::DefaultConstructor),
-                        None | Some(ExplicitFound::Defaulted(_))
-                    ) && field_info
-                        .iter()
-                        .chain(unconverted_fields.iter())
-                        .all(member_gets_a_value)
-                        // An unnamed bitfield is no member ([class.bit]/2).
-                        && bitfields.iter().all(|bitfield| {
-                            bitfield.name.is_none() || bitfield.has_default_member_initializer
-                        })
-                        && bases_items_found
+                // Where the class provides no default constructor, an implicit
+                // or `= default` one leaves the answer to the members and
+                // bases. A union is no `Api::Struct` here, so neither is a
+                // member of one, and an anonymous union member is a type not
+                // found. A member whose type did not convert shows nothing
+                // about its value.
+                let default_initialization = match find_explicit(ExplicitKind::DefaultConstructor) {
+                    _ if provides_default_constructor => DefaultInitialization::GivesValue,
+                    None | Some(ExplicitFound::Defaulted(_)) => DefaultInitialization::of_parts(
+                        field_info
                             .iter()
-                            .all(|(_, items_found)| items_found.const_default_constructible));
+                            .chain(unconverted_fields.iter())
+                            .map(member_default_initialization)
+                            // An unnamed bitfield is no member ([class.bit]/2).
+                            .chain(
+                                bitfields
+                                    .iter()
+                                    .filter(|bitfield| bitfield.name.is_some())
+                                    .map(|bitfield| {
+                                        DefaultInitialization::gives_value_if(
+                                            bitfield.has_default_member_initializer,
+                                        )
+                                    }),
+                            )
+                            .chain(
+                                bases_items_found
+                                    .iter()
+                                    .map(|(_, items_found)| items_found.default_initialization),
+                            ),
+                    ),
+                    Some(_) => DefaultInitialization::LeavesUnset,
+                };
                 let destructor_is_trivial = destructor.exists_implicit()
                     && bases_items_found
                         .iter()
@@ -1952,7 +2008,7 @@ pub(super) fn find_constructors_present(
                     ),
                     moves_or_destroys_deprecated: moves_or_destroys_deprecated(move_constructor),
                     destructor_is_trivial,
-                    const_default_constructible,
+                    default_initialization,
                     name: Some(name.clone()),
                     why_no_constructors: WhyNoConstructors {
                         default_constructor: unclaimed(why_no_default_constructor),
@@ -2854,7 +2910,9 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
         ),
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: constructor_details.destructor_is_trivial,
-        const_default_constructible: constructor_details.provides_default_constructor,
+        default_initialization: DefaultInitialization::gives_value_if(
+            constructor_details.provides_default_constructor,
+        ),
         name: None,
         why_no_constructors: WhyNoConstructors::default(),
     }

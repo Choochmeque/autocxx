@@ -47,7 +47,8 @@ use crate::conversion::name_index::{NameIndex, Phase};
 pub struct FieldInfo {
     /// The field's name, as bindgen spelled it. Absent for the members of an
     /// anonymous union, which bindgen doesn't name. Only used to explain
-    /// things to the user, never to generate code.
+    /// things to the user and to tell the fields bindgen adds apart, never to
+    /// generate code.
     pub(crate) name: Option<String>,
     pub(crate) ty: Type,
     pub(crate) type_kind: type_converter::TypeKind,

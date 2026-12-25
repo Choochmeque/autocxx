@@ -1234,7 +1234,8 @@ binds it. So does a `const` member of a class type which gives itself a value
 when default-initialized: one whose default constructor the C++ source
 provides (`C() {}`, or `C();` defined elsewhere), or one whose members each
 have an initializer or are of such a type and whose bases are such types
-too. A `const` member of a scalar type, or of a class whose implicit or
+too. A class with nothing to give a value to, such as an empty one, does not
+count, because compilers differ on it. A `const` member of a scalar type, or of a class whose implicit or
 `= default` default constructor leaves a scalar member unset, deletes it.
 
 A special member function declared `= default` which the C++ rules define as
