@@ -79447,6 +79447,61 @@ fn test_two_opaque_empty_bases_match_cpp() {
     );
 }
 
+/// An opaque class derives from its bases as any other: it is called with a
+/// base's member and converts to the base, and one which leaves a pure
+/// virtual function of its base unoverridden is abstract and gets no
+/// constructor.
+#[test]
+fn test_opaque_class_keeps_its_bases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ob_R { uint32_t get() const { return 7; } };
+        struct ob_M : ob_R {
+            ob_M() {}
+            uint32_t own() const { return 1; }
+        };
+        struct ob_A {
+            virtual uint32_t f() const = 0;
+            virtual ~ob_A() {}
+        };
+        struct ob_C : ob_A {};
+        struct ob_D : ob_A {
+            ob_D() {}
+            uint32_t f() const override { return 9; }
+        };
+    "};
+    let rs = quote! {
+        let m = ffi::ob_M::new().within_unique_ptr();
+        let m = m.as_ref().expect("new() returns an object");
+        assert_eq!(m.own(), 1);
+        assert_eq!(m.get(), 7);
+        let r: &ffi::ob_R = m.as_ref();
+        assert_eq!(r.get(), 7);
+        let d = ffi::ob_D::new().within_unique_ptr();
+        let d = d.as_ref().expect("new() returns an object");
+        let a: &ffi::ob_A = d.as_ref();
+        assert_eq!(a.f(), 9);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            opaque!("ob_M")
+            opaque!("ob_C")
+            opaque!("ob_D")
+            generate!("ob_R")
+            generate!("ob_M")
+            generate!("ob_A")
+            generate!("ob_C")
+            generate!("ob_D")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// An opaque class whose only base is empty is empty too, and so is a class
 /// deriving from an opaque empty class with nothing of its own.
 #[test]
