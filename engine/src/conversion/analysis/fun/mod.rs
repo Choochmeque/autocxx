@@ -119,7 +119,10 @@ use crate::{
         name_index::{self, Because, Entry, Kind, NameIndex, Origin, Phase, Scope},
         ConvertErrorFromCpp,
     },
-    types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
+    types::{
+        is_std_function, make_ident, refuse_double_underscore, validate_ident_ok_for_cxx,
+        Namespace, QualifiedName,
+    },
     ParseCallbackResults,
 };
 
@@ -7498,7 +7501,17 @@ impl<'a> FnAnalyzer<'a> {
 
         // Naming, part two.
         // Work out our final naming strategy.
+        // Without a C++ wrapper cxx is given the C++ name too, and refuses the
+        // whole bridge for one it does not take.
+        let cpp_name_for_cxx = api_name_cpp_override
+            .as_ref()
+            .filter(|_| cpp_wrapper.is_none());
         validate_ident_ok_for_cxx(&cxxbridge_name.to_string())
+            .and_then(|()| {
+                cpp_name_for_cxx.map_or(Ok(()), |name| {
+                    refuse_double_underscore(name.for_validation())
+                })
+            })
             .map_err(ConvertErrorFromCpp::InvalidIdent)
             .unwrap_or_else(&mut set_ignore_reason);
         let rust_name_ident = make_ident(&rust_name);
