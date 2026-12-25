@@ -3255,11 +3255,8 @@ impl<'a> FnAnalyzer<'a> {
     ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
         let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
-            beside_own_members.notes = unanswered_using_notes(
-                &apis,
-                self.parse_callback_results.usings(),
-                &HashSet::new(),
-            );
+            beside_own_members.notes =
+                unanswered_using_notes(&apis, self.parse_callback_results, &HashSet::new());
             return (apis, beside_own_members);
         }
         // Each (importer, name) given an import or a note here, so that every
@@ -3525,7 +3522,7 @@ impl<'a> FnAnalyzer<'a> {
 
         beside_own_members.notes.extend(unanswered_using_notes(
             &apis,
-            self.parse_callback_results.usings(),
+            self.parse_callback_results,
             &answered,
         ));
         let mut results = apis;
@@ -11303,9 +11300,11 @@ fn template_member_rust_names(
 /// directive withheld on the base gets none.
 fn unanswered_using_notes(
     apis: &ApiVec<FnPrePhase1>,
-    usings: &UsingIndex,
+    parse_callback_results: &ParseCallbackResults,
     answered: &HashSet<(QualifiedName, String)>,
 ) -> Vec<MemberNote> {
+    let usings = parse_callback_results.usings();
+    let namespace_spellings = parse_callback_results.namespace_spellings();
     let spellings = cpp_spellings_of_classes(apis);
     let spelling = |class: &QualifiedName| {
         spellings
@@ -11363,7 +11362,9 @@ fn unanswered_using_notes(
     let enumerations: HashSet<&QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
-            Api::Enum { name, .. } if check_type_name(name).is_ok() => Some(&name.name),
+            Api::Enum { name, .. } if check_type_name(name, &namespace_spellings).is_ok() => {
+                Some(&name.name)
+            }
             _ => None,
         })
         .collect();

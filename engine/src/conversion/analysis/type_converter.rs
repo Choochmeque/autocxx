@@ -3654,12 +3654,13 @@ impl<'a> TypeConverter<'a> {
         apis: &ApiVec<A>,
         parse_callback_results: &ParseCallbackResults,
     ) -> HashMap<QualifiedName, Option<ConvertErrorFromCpp>> {
+        let namespace_spellings = parse_callback_results.namespace_spellings();
         apis.iter()
             .filter(|api| parse_callback_results.discards_template_param(api.name()))
             .map(|api| {
                 let besides =
                     fatal_attr_besides_a_dropped_parameter(parse_callback_results, api.name())
-                        .or_else(|| check_type_name(api.name_info()).err());
+                        .or_else(|| check_type_name(api.name_info(), &namespace_spellings).err());
                 (api.name().clone(), besides)
             })
             .collect()
