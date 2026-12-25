@@ -40169,9 +40169,8 @@ fn test_anonymous_namespace_alias_in_template_argument_binds() {
 }
 
 /// Alias templates declared in an anonymous namespace, nested and as the
-/// argument of a template, in parameters and returns, bind as what they name.
-/// One which names its own parameter reaches autocxx as the alias, which is
-/// refused as one declared anywhere else is.
+/// argument of a template, in parameters and returns, bind as what they name,
+/// one naming its own parameter included.
 #[test]
 fn test_anonymous_namespace_alias_templates_bind() {
     let hdr = indoc! {"
@@ -40193,17 +40192,10 @@ fn test_anonymous_namespace_alias_templates_bind() {
         quote! {
             assert_eq!(ffi::inspect(&ffi::make()), c_int(5));
             assert_eq!(ffi::nested(&ffi::make_nested()), c_int(7));
+            assert_eq!(ffi::twice(c_int(3)), c_int(6));
         },
-        &["make", "inspect", "make_nested", "nested"],
+        &["make", "inspect", "make_nested", "nested", "twice"],
         &[],
-    );
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        quote! {},
-        &["twice"],
-        &[],
-        "Found an attempt at using a specialization of Id, a template autocxx could not generate: This typedef takes generic parameters",
     );
 }
 
@@ -50956,11 +50948,9 @@ fn test_alias_template_naming_its_own_specialization_binds() {
 
 /// Through such an alias template, `std::string` is the
 /// `std::basic_string<char>` specialization clang resolves it to, which is
-/// `std::string` as that spelling is. A scalar stays an instantiation of the
-/// alias template itself, which is refused, although the scalar binds spelled
-/// directly.
+/// `std::string` as that spelling is. A scalar is the scalar.
 #[test]
-fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
+fn test_alias_template_naming_a_string_or_a_scalar_binds() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string>
@@ -50980,6 +50970,7 @@ fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
     "};
     let rs = quote! {
         assert_eq!(ffi::ar::const_int_value(autocxx::c_int(2)), 2);
+        assert_eq!(ffi::ar::int_value(autocxx::c_int(3)), 3);
         cxx::let_cxx_string!(s = "four");
         assert_eq!(ffi::ar::string_size(&s), 4);
         assert_eq!(ffi::ar::basic_string_size(&s), 4);
@@ -50994,12 +50985,7 @@ fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
             rs.clone(),
             quote! { generate_ns!("ar") },
             builder_modifier,
-            Some(make_checks(vec![
-                make_error_finder("int_value"),
-                make_string_finder(vec![
-                    "std::remove_reference_t could not be generated because".to_string(),
-                ]),
-            ])),
+            None,
             None,
         );
     }
