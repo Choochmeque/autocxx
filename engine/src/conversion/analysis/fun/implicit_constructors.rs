@@ -749,6 +749,7 @@ pub(super) fn find_constructors_present(
     let ExplicitItems {
         explicits,
         const_volatile_copy_constructors,
+        copy_slot_takes_volatile,
         const_rvalue_constructors,
         defaults_taking_arguments,
         deprecated,
@@ -849,7 +850,7 @@ pub(super) fn find_constructors_present(
                         .unwrap_or_default(),
                     declares_another_copy: find_explicit(ExplicitKind::NonConstCopyConstructor)
                         .is_some()
-                        || const_volatile_copy_constructors.contains(&name.name),
+                        || const_volatile_copy_constructors.contains_key(&name.name),
                     declares_a_move: find_explicit(ExplicitKind::MoveConstructor).is_some()
                         || find_explicit(ExplicitKind::MoveAssignmentOperator).is_some(),
                     takes_nothing_else: bases.is_empty()
@@ -872,7 +873,7 @@ pub(super) fn find_constructors_present(
             // and not deleted, which the rules below decide. A `= default`ed
             // one may be deleted.
             let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
-                !const_volatile_copy_constructors.contains(&name.name)
+                !copy_slot_takes_volatile.contains(&name.name)
                     && match find_explicit(ExplicitKind::ConstCopyConstructor) {
                         Some(ExplicitFound::UserDefined(CppVisibility::Public)) => true,
                         None => const_copy_constructor.exists_implicit(),
@@ -1205,13 +1206,25 @@ pub(super) fn find_constructors_present(
                         // rescue is not available to one: `std::array`'s own
                         // implicit copy constructor binds no volatile source
                         // whichever form C++ gives it.
-                        if field_info.holds_std_array
-                            || !ty
-                                .as_ref()
-                                .is_some_and(|ty| const_volatile_copy_constructors.contains(ty))
-                        {
-                            items_found.const_copy_constructor = SpecialMemberFound::NotPresent;
-                        }
+                        //
+                        // Otherwise the member is copied by the class's
+                        // `T(const volatile T&)`, which no other copy
+                        // constructor it declares stands in for
+                        // ([over.ics.rank]/3.2.6): one `= default` is
+                        // deleted, as no implicit copy constructor takes that
+                        // parameter ([dcl.fct.def.default]/2).
+                        let const_volatile_copy = ty
+                            .as_ref()
+                            .filter(|_| !field_info.holds_std_array)
+                            .and_then(|ty| const_volatile_copy_constructors.get(ty))
+                            .copied()
+                            .flatten();
+                        items_found.const_copy_constructor = match const_volatile_copy {
+                            Some(ExplicitFound::UserDefined(visibility)) => {
+                                SpecialMemberFound::Explicit(visibility)
+                            }
+                            _ => SpecialMemberFound::NotPresent,
+                        };
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
                         items_found.move_constructor = SpecialMemberFound::NotPresent;
                     }
@@ -1763,7 +1776,19 @@ pub(super) fn find_constructors_present(
                             });
                         blocker.map_or_else(
                             || (found_as_declared(explicit), None),
-                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                            // A `= default` move constructor defined as
+                            // deleted takes no part in overload resolution
+                            // ([class.copy.ctor]/10), which then picks a
+                            // declared `T(const T&&)`. Where that one is
+                            // not public no generated code can call it.
+                            |blocker| match const_move_constructor_here() {
+                                Some(found @ SpecialMemberFound::Explicit(_))
+                                    if is_defaulted(explicit) && found.callable_any() =>
+                                {
+                                    (found, None)
+                                }
+                                _ => (SpecialMemberFound::NotPresent, Some(blocker)),
+                            },
                         )
                     } else {
                         (found_if_user_defined(explicit), None)
@@ -2301,7 +2326,12 @@ struct ExplicitItems {
     /// *copied* from - it cannot be moved from, an lvalue reference to a
     /// volatile type binding to no rvalue - so it is what a class holding one
     /// has to ask about; see where `fields_items_found` acts on `is_volatile`.
-    const_volatile_copy_constructors: HashSet<QualifiedName>,
+    /// What each declared is, as [`note_declared`] records it.
+    const_volatile_copy_constructors: HashMap<QualifiedName, Option<ExplicitFound>>,
+    /// The classes whose [`ExplicitKind::ConstCopyConstructor`] slot holds
+    /// `T(const volatile T&)` alone, which binds to no rvalue. Beside it the
+    /// slot holds `T(const T&)`, which C++ picks for every source it binds.
+    copy_slot_takes_volatile: HashSet<QualifiedName>,
     /// Each class's declared constructors which take a `const` rvalue of it.
     const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors>,
     /// The classes whose default constructor has parameters, all of them
@@ -2312,8 +2342,8 @@ struct ExplicitItems {
 }
 
 /// A class's declared constructors which take a `const` rvalue of it, kept
-/// apart from the slots above: a slot holding two spellings, or two
-/// declarations, says only [`ExplicitFound::Multiple`].
+/// apart from the slots above: those say what C++ picks for another source,
+/// or [`ExplicitFound::Multiple`].
 #[derive(Debug, Default, Clone, Copy)]
 struct ConstRvalueConstructors {
     /// `T(const T&)`. `T(const volatile T&)` binds to no rvalue.
@@ -2322,7 +2352,8 @@ struct ConstRvalueConstructors {
     moves: Option<ExplicitFound>,
 }
 
-/// Records one more declaration in a slot of [`ConstRvalueConstructors`].
+/// Records one more declaration in a slot of [`ConstRvalueConstructors`] or
+/// [`ExplicitItems::const_volatile_copy_constructors`].
 const fn note_declared(slot: &mut Option<ExplicitFound>, found: ExplicitFound) {
     *slot = Some(if slot.is_some() {
         ExplicitFound::Multiple
@@ -2342,9 +2373,34 @@ const fn explicit_found(
     }
 }
 
+/// Of the copy or move constructors a class declares, the one overload
+/// resolution picks for the source C++ hands the slot: a `const` lvalue for
+/// [`ExplicitKind::ConstCopyConstructor`], a non-`const` xvalue for
+/// [`ExplicitKind::MoveConstructor`]. Deleted and inaccessible ones take part,
+/// as C++ checks those only once it has picked ([over.match.funcs]/1).
+/// `None` where there is no single best one or a source is not known.
+fn picked_declaration(
+    declared: &[(ExplicitFound, Option<SourceQualifiers>)],
+) -> Option<ExplicitFound> {
+    let candidates: Vec<Candidate> = declared
+        .iter()
+        .enumerate()
+        .map(|(index, (_, qualifiers))| (index, *qualifiers))
+        .collect();
+    let (picked, _) = best_source(&candidates)?;
+    declared.get(picked).map(|(found, _)| *found)
+}
+
 fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
     let mut result = HashMap::new();
-    let mut const_volatile_copy_constructors = HashSet::new();
+    // Each copy and move constructor declared, with the qualifiers of its
+    // source, for the slots which hold more than one.
+    let mut declared_sources: HashMap<
+        ExplicitType,
+        Vec<(ExplicitFound, Option<SourceQualifiers>)>,
+    > = HashMap::new();
+    let mut const_volatile_copy_constructors: HashMap<QualifiedName, Option<ExplicitFound>> =
+        HashMap::new();
     let mut const_rvalue_constructors: HashMap<QualifiedName, ConstRvalueConstructors> =
         HashMap::new();
     let mut defaults_taking_arguments = HashSet::new();
@@ -2468,13 +2524,28 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 // rule choosing the shape of a containing class's implicit
                 // copy constructor asks about.
                 TraitMethodKind::CopyConstructor => {
+                    declared_sources
+                        .entry(ExplicitType {
+                            ty: impl_for.clone(),
+                            kind: ExplicitKind::ConstCopyConstructor,
+                        })
+                        .or_default()
+                        .push((
+                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
+                            source_qualifiers(&fun.inputs, false),
+                        ));
                     // The slot conflates the two const-qualified spellings,
                     // which is right for every rule but one: a `volatile`
                     // member can only be copied from a `const volatile T&`,
                     // `T(const T&)` binding to no volatile source. Record which
                     // spelling it was.
                     if source_is_const_volatile_reference(&fun.inputs) {
-                        const_volatile_copy_constructors.insert(impl_for.clone());
+                        note_declared(
+                            const_volatile_copy_constructors
+                                .entry(impl_for.clone())
+                                .or_default(),
+                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
+                        );
                     } else {
                         note_declared(
                             &mut const_rvalue_constructors
@@ -2487,6 +2558,16 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                     Some(ExplicitKind::ConstCopyConstructor)
                 }
                 TraitMethodKind::MoveConstructor => {
+                    declared_sources
+                        .entry(ExplicitType {
+                            ty: impl_for.clone(),
+                            kind: ExplicitKind::MoveConstructor,
+                        })
+                        .or_default()
+                        .push((
+                            explicit_found(fun.facts.explicitness_for_callers(), fun.facts.cpp_vis),
+                            source_qualifiers(&fun.inputs, true),
+                        ));
                     // C++ counts `T(const T&&)` as a move constructor like any
                     // other, so it stays in the same slot and every rule which
                     // asks whether one was declared still sees it. The one
@@ -2518,9 +2599,32 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
             _ => (),
         }
     }
+    // A slot holding two declarations reads as the one C++ picks, where it
+    // picks one: `T(T&&)` beside `T(const T&&)` is a move constructor, and
+    // `T(const T&)` beside `T(const volatile T&)` the copy constructor.
+    let copy_slot_takes_volatile: HashSet<QualifiedName> = const_volatile_copy_constructors
+        .keys()
+        .filter(|ty| {
+            declared_sources
+                .get(&ExplicitType {
+                    ty: (*ty).clone(),
+                    kind: ExplicitKind::ConstCopyConstructor,
+                })
+                .is_some_and(|declared| declared.len() == 1)
+        })
+        .cloned()
+        .collect();
+    for (slot, declared) in declared_sources {
+        if declared.len() > 1 {
+            if let Some(found) = picked_declaration(&declared) {
+                result.insert(slot, found);
+            }
+        }
+    }
     ExplicitItems {
         explicits: result,
         const_volatile_copy_constructors,
+        copy_slot_takes_volatile,
         const_rvalue_constructors,
         defaults_taking_arguments,
         deprecated,
@@ -2664,9 +2768,9 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        assignment_operator_kind, best_source, const_rvalue_construction, ConstRvalueConstruction,
-        ConstRvalueConstructors, ConstRvalueFacts, CppVisibility, ExplicitFound, ExplicitKind,
-        SourceQualifiers, SpecialMemberFound,
+        assignment_operator_kind, best_source, const_rvalue_construction, picked_declaration,
+        ConstRvalueConstruction, ConstRvalueConstructors, ConstRvalueFacts, CppVisibility,
+        ExplicitFound, ExplicitKind, SourceQualifiers, SpecialMemberFound,
     };
     use crate::types::QualifiedName;
     use syn::parse_quote;
@@ -2784,6 +2888,28 @@ mod tests {
             takes_nothing_else: true,
             implicit_copy: None,
         }
+    }
+
+    #[test]
+    fn test_picked_declaration() {
+        const fn q(is_const: bool) -> Option<SourceQualifiers> {
+            Some(SourceQualifiers {
+                is_const,
+                is_volatile: false,
+            })
+        }
+        let public = ExplicitFound::UserDefined(CppVisibility::Public);
+        // `T(T&&)` beside `T(const T&&)`: the first, whichever is deleted.
+        assert!(matches!(
+            picked_declaration(&[(ExplicitFound::Deleted, q(true)), (public, q(false))]),
+            Some(ExplicitFound::UserDefined(CppVisibility::Public))
+        ));
+        assert!(matches!(
+            picked_declaration(&[(public, q(true)), (ExplicitFound::Deleted, q(false))]),
+            Some(ExplicitFound::Deleted)
+        ));
+        // A source not known picks nothing.
+        assert!(picked_declaration(&[(public, None), (public, q(false))]).is_none());
     }
 
     #[test]
