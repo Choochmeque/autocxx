@@ -692,6 +692,11 @@ clashes with the generated one.
 An instantiation with `begin` and `end` can also be walked from Rust: see
 [Iterating C++ ranges](iteration.md).
 
+An alias template names the type it stands for with the arguments put in.
+With `template <class T> using Id = T;`, `Id<Point>` is a `Point` in a
+signature. One naming no class is that type with its typedefs looked
+through: `Id<int32_t>` is an `int`, an `autocxx::c_int`, as C++ resolves it.
+
 ### Naming an instantiation: `concrete!`
 
 autocxx names each instantiation it binds after its C++ spelling:

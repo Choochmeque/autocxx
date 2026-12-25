@@ -50991,6 +50991,54 @@ fn test_alias_template_naming_a_string_or_a_scalar_binds() {
     }
 }
 
+/// A specialization of an alias template is the type the alias names
+/// ([temp.alias]/2), so one naming a scalar binds as that scalar with its
+/// typedefs looked through, `Id<int32_t>` as `int`: as a parameter and a
+/// return, by reference, nested in another alias template and as the
+/// argument of a class template. One naming a class binds as that class.
+#[test]
+fn test_alias_template_naming_a_scalar_binds_as_the_scalar() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace al {
+        template <class T> using Id = T;
+        template <class T> using IdId = Id<Id<T>>;
+        template <class T> struct Holder { T value; };
+        struct Pt { int32_t x; };
+        inline Id<int32_t> three() { return 3; }
+        inline int32_t twice(Id<int32_t> x) { return 2 * x; }
+        inline int32_t read(const Id<int32_t>& x) { return x; }
+        inline int32_t nested(IdId<int32_t> x) { return x + 1; }
+        inline Id<Pt> make_pt(int32_t x) { return Pt{x}; }
+        inline int32_t px(const Id<Pt>& p) { return p.x; }
+        inline Holder<Id<int32_t>> held(int32_t v) { return Holder<Id<int32_t>>{v}; }
+        inline int32_t unhold(const Holder<Id<int32_t>>& h) { return h.value; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::al::three(), autocxx::c_int(3));
+        assert_eq!(ffi::al::twice(autocxx::c_int(4)), 8);
+        assert_eq!(ffi::al::read(&autocxx::c_int(5)), 5);
+        assert_eq!(ffi::al::nested(autocxx::c_int(6)), 7);
+        assert_eq!(ffi::al::px(&ffi::al::make_pt(8).within_unique_ptr()), 8);
+        assert_eq!(ffi::al::unhold(&ffi::al::held(9)), 9);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("al") },
+            builder_modifier,
+            None,
+            None,
+        );
+    }
+}
+
 /// A function at global scope is called by its qualified name from the
 /// wrapper autocxx writes around it, as cxx calls one it binds directly, so
 /// argument-dependent lookup does not add a template from the argument's
