@@ -10,7 +10,10 @@
 //! of them may declare that member again. C++ name lookup in a class deriving
 //! from both finds the nearer declaration, which dominates the shared base's.
 
-use autocxx_integration_tests::{make_msvc_warning_scope, run_test_ex};
+use crate::code_checkers::make_string_finder;
+use autocxx_integration_tests::{
+    make_msvc_warning_scope, run_test_ex, run_test_expect_fail_with_errors_ex,
+};
 use indoc::indoc;
 use quote::quote;
 
@@ -149,5 +152,71 @@ fn test_subclass_overrides_a_dominating_method() {
                 }
             }
         }),
+    );
+}
+
+/// Two bases which each hold a base subobject of their own of the class
+/// declaring the member. C++ finds the one declaration and the call ambiguous
+/// between the two, which the class's note says.
+const TWO_SUBOBJECTS: &str = indoc! {"
+    #include <cstdint>
+    struct ds_Top {
+        virtual int32_t v() const { return 1; }
+        int32_t over(int32_t) const { return 10; }
+        int32_t over(bool) const { return 11; }
+        virtual ~ds_Top() {}
+    };
+    struct ds_L : ds_Top {};
+    struct ds_R : ds_Top {};
+    struct ds_D : ds_L, ds_R { ds_D() {} int32_t own() const { return 5; } };
+"};
+
+#[test]
+fn test_member_in_two_subobjects_is_noted() {
+    // The text and the name it stands on, for each member.
+    let note_on = |member: &str| {
+        format!(
+            "The class holds more than one ds_Top base subobject, reached through different paths, and ds_Top declares this member, so C++ finds a call of it on the class ambiguous. Call it on a reference to ds_Top reached through one of the paths instead.\"] const fn {member} (_uhoh"
+        )
+    };
+    run_test_ex(
+        "",
+        TWO_SUBOBJECTS,
+        quote! {
+            let d = ffi::ds_D::new().within_unique_ptr();
+            assert_eq!(d.own(), 5);
+            let l: &ffi::ds_L = d.as_ref().expect("a new object").as_ref();
+            assert_eq!(l.v(), 1);
+        },
+        quote! { generate!("ds_D") generate!("ds_L") },
+        None,
+        Some(make_string_finder(vec![note_on("v"), note_on("over")])),
+        None,
+    );
+}
+
+/// Such a method is not overridden from Rust. One C++ override would do for
+/// both subobjects, but a call to the method the class inherits, which the
+/// subclass forwards to, is ambiguous.
+#[test]
+fn test_override_inherited_in_two_subobjects_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        TWO_SUBOBJECTS,
+        quote! {},
+        quote! {
+            subclass!("ds_D", RustD)
+            override_inherited!("ds_D", "v")
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct RustD;
+            impl ffi::ds_D_methods for RustD {}
+        }),
+        &[
+            "override_inherited!(\"ds_D\", \"v\") cannot be obeyed",
+            "It is declared by ds_Top, a base which the superclass reaches through more than one path",
+        ],
     );
 }
