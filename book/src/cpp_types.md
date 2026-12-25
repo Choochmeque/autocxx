@@ -1326,9 +1326,12 @@ constructors C++ would write for it too.
 A member whose type bindgen cannot represent is one `autocxx` cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include `std::istringstream` and `std::atomic<int>`. An instantiation of a
-class template with a non-type parameter is one with any library. `autocxx`
-assumes such a member can be copied and moved, which is right for most
-standard containers but not for a stream or an atomic. The generated C++ asks the compiler before it copies or
+class template with a non-type parameter is one with any library. A
+`std::atomic` is known whatever its argument: C++ never copies or moves one, so
+a class holding one gets neither unless it writes a copy or move constructor of
+its own. For any other such member `autocxx` assumes
+it can be copied and moved, which is right for most standard containers but
+not for a stream. The generated C++ asks the compiler before it copies or
 moves the class, so where the assumption is wrong the build stops with a
 message such as `autocxx assumed Stream is copyable, as it does when it cannot
 see inside one of its members, and C++ says it is not`. For a copy or move
