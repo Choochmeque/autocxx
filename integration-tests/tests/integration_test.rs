@@ -62086,6 +62086,81 @@ fn test_va_list_through_a_using_declaration_keeps_its_note() {
     }
 }
 
+/// What bindgen still drops unseen: a `generate!` naming a function-like
+/// macro, a macro whose value is not a constant or a friend function defined
+/// only inside its class finds nothing, and its error lists those kinds.
+#[test]
+fn test_generate_naming_an_unreported_declaration_lists_the_kinds() {
+    for (header, name) in [
+        ("#define ur_twice(x) ((x) * 2)", "ur_twice"),
+        (
+            "inline int ur_value() { return 1; }\n#define ur_call ur_value()",
+            "ur_call",
+        ),
+        (
+            "struct ur_S { int v; friend int ur_friend(const ur_S& s) { return s.v; } };",
+            "ur_friend",
+        ),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            header,
+            quote! {},
+            &[name],
+            &[],
+            "a function-like macro, or one whose value is not a constant; a friend function defined only inside its class.",
+        );
+    }
+}
+
+/// A function with hidden visibility reaches autocxx: one the header defines
+/// binds, and one it only declares is refused with a note of its own rather
+/// than the list of declarations bindgen drops. Windows has no visibility.
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn test_hidden_function_is_reported_not_listed_as_unreported() {
+    run_test(
+        "",
+        indoc! {"
+            __attribute__((visibility(\"hidden\"))) inline int ur_hidden_defined() { return 5; }
+        "},
+        quote! {
+            assert_eq!(ffi::ur_hidden_defined(), autocxx::c_int(5));
+        },
+        &["ur_hidden_defined"],
+        &[],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        "__attribute__((visibility(\"hidden\"))) int ur_hidden_declared();",
+        quote! {},
+        &["ur_hidden_declared"],
+        &[],
+        "C++ gives it hidden visibility and declares it without defining it",
+    );
+}
+
+/// A function in an anonymous namespace binds by the name of the enclosing
+/// scope, which a directive names.
+#[test]
+fn test_anonymous_namespace_function_is_named_by_a_directive() {
+    run_test(
+        "",
+        indoc! {"
+            namespace ur_ns {
+            namespace {
+            inline int ur_anon() { return 6; }
+            }
+            }
+        "},
+        quote! {
+            assert_eq!(ffi::ur_ns::ur_anon(), autocxx::c_int(6));
+        },
+        &["ur_ns::ur_anon"],
+        &[],
+    );
+}
+
 #[test]
 fn test_badly_named_alloc() {
     let hdr = indoc! {"
