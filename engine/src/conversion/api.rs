@@ -2159,10 +2159,11 @@ impl Default for FunctionFacts {
 
 impl FunctionFacts {
     /// `=delete` or `=default`, as code calling the function sees it: an
-    /// inline function the translation unit does not define cannot be called
-    /// from the C++ autocxx generates, as a deleted one cannot.
+    /// inline function the translation unit does not define, or a hidden one
+    /// it does not define, cannot be called from the C++ autocxx generates,
+    /// as a deleted one cannot.
     pub(crate) const fn explicitness_for_callers(&self) -> Option<Explicitness> {
-        if self.inline_without_definition {
+        if self.inline_without_definition || self.hidden_elsewhere {
             Some(Explicitness::Deleted)
         } else {
             self.is_deleted
@@ -3038,7 +3039,7 @@ impl<T: AnalysisPhase> Api<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_named_by_directive, SubclassName};
+    use super::{is_named_by_directive, Explicitness, FunctionFacts, SubclassName};
     use crate::types::{Namespace, QualifiedName};
     use std::collections::HashSet;
 
@@ -3078,5 +3079,34 @@ mod tests {
         assert_eq!(name("bar"), "bar_autocxx_super");
         // Two names in the way, so it takes three markers to get clear.
         assert_eq!(name("foo"), "foo_autocxx_autocxx_autocxx_super");
+    }
+
+    /// A function the generated C++ cannot link to or cannot define reads
+    /// as deleted to the rules which ask whether it may be called.
+    #[test]
+    fn uncallable_functions_read_as_deleted_to_callers() {
+        let callers = |facts: FunctionFacts| facts.explicitness_for_callers();
+        assert_eq!(callers(FunctionFacts::default()), None);
+        assert_eq!(
+            callers(FunctionFacts {
+                hidden_elsewhere: true,
+                ..FunctionFacts::default()
+            }),
+            Some(Explicitness::Deleted)
+        );
+        assert_eq!(
+            callers(FunctionFacts {
+                inline_without_definition: true,
+                ..FunctionFacts::default()
+            }),
+            Some(Explicitness::Deleted)
+        );
+        assert_eq!(
+            callers(FunctionFacts {
+                is_deleted: Some(Explicitness::Defaulted),
+                ..FunctionFacts::default()
+            }),
+            Some(Explicitness::Defaulted)
+        );
     }
 }
