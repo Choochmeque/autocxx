@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-dce200b2.js";
+            window.path_to_searchindex_js = "searchindex-dce65249.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -899,6 +899,15 @@ copied out of a map or a thrown exception is handed over as it is.</p>
 <p>The enumerators of an anonymous enum are constants of its integer type. One
 declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>. Each one is asked for by that name, as in
 <code>generate!("A_LOW")</code>: generating <code>A</code> does not bring them.</p>
+</li>
+<li>
+<p>An enum declared inside a class template is one type for every
+specialization, so it has a constant for an enumerator whose value is the
+same in each: <code>b</code> in <code>template &lt;class T&gt; struct S { enum E { a = sizeof(T), b = 2 }; };</code>. An enumerator whose value depends on a template parameter, or
+on another enumerator, has no constant. Where such an enum has no fixed
+type and every value is known, its integer type is the one the compiler
+gives those values outside a template. With MSVC that is always <code>int</code>, so an
+enumerator whose value <code>int</code> cannot hold has no constant.</p>
 </li>
 <li>
 <p>The type is generated in your crate, so you can give it methods and traits of
@@ -4808,6 +4817,15 @@ its own in <code>generate!</code> is an error saying why. A Rust subclass cannot
 override a <code>consteval</code> virtual; a class declaring a pure one cannot be
 subclassed from Rust. A Rust subclass of a class with a <code>consteval</code> virtual is
 not exercised on MSVC. <code>constexpr</code> functions are bound like any other.</p>
+<h2 id="inline-functions-the-headers-do-not-define"><a class="header" href="#inline-functions-the-headers-do-not-define">Inline functions the headers do not define</a></h2>
+<p>C++ requires an inline function to be defined in every translation unit which
+calls it, and the C++ autocxx generates is one. An inline function or member
+function the headers declare without defining it, <code>inline void f();</code>, is
+therefore not bound: the rest of its class is, and the generated code carries
+an explanation where it would have been. Naming one on its own in <code>generate!</code>
+is an error saying why. Declared as a constructor, an assignment operator or a
+destructor, it counts as one no generated code can call, as a deleted one
+does. Define the function in a header the <code>include_cpp!</code> block includes.</p>
 <h2 id="calling-conventions"><a class="header" href="#calling-conventions">Calling conventions</a></h2>
 <p>A function, method, constructor or operator declared with a calling convention
 other than the default one binds like any other. Rust calls C++ which
@@ -4829,7 +4847,8 @@ note saying so.</p>
 Rust has none of;</li>
 <li>a convention libclang reports only as unexposed, which <code>autocxx</code> cannot
 write in C++;</li>
-<li>a variadic function, whatever its convention;</li>
+<li>a variadic function, whatever its convention, also one which declares no
+parameter before the ellipsis, <code>int f(...)</code>;</li>
 <li><code>__clrcall</code>, the convention of code compiled for the .NET runtime, which
 clang does not parse;</li>
 <li>a pointer to a function or to a member function declared with any
