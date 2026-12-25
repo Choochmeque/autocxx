@@ -11,7 +11,8 @@
 
 use crate::builder_modifiers::make_cpp20_adder;
 use crate::code_checkers::{
-    make_checks, make_checks_without_building, make_string_absence_finder, CppMatcher,
+    make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
+    CppMatcher,
 };
 use autocxx_integration_tests::{directives_from_lists, run_test, run_test_ex};
 use indoc::indoc;
@@ -150,7 +151,8 @@ fn test_special_members_through_a_base_naming_a_parameter() {
 /// A constructor template is a constructor its class declares, so C++ declares
 /// no default constructor beside it ([class.default.ctor]/1). It is never a
 /// copy or move constructor ([class.copy.ctor]/5), so those are declared as if
-/// it were not there.
+/// it were not there. C++ compiles the body of `sm_CTD()` only when something
+/// calls it, so that one is not claimed either.
 #[test]
 fn test_special_members_through_a_template_with_a_constructor_template() {
     let hdr = indoc! {"
@@ -172,13 +174,13 @@ fn test_special_members_through_a_template_with_a_constructor_template() {
             static_assertions::assert_impl_all!(ffi::sm_DCT: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
             static_assertions::assert_impl_all!(ffi::sm_HCT: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
             static_assertions::assert_impl_all!(ffi::sm_DCTD: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
-            assert_eq!(ffi::sm_DCTD::new().within_unique_ptr().get(), 22);
         },
         directives_from_lists(&["sm_DCT", "sm_HCT", "sm_DCTD"], &[], None),
         None,
         Some(make_checks(vec![make_string_absence_finder(vec![
             "sm_DCT_new_autocxx".to_string(),
             "sm_HCT_new_autocxx".to_string(),
+            "sm_DCTD_new_autocxx".to_string(),
         ])])),
         None,
     );
@@ -236,9 +238,10 @@ fn test_no_default_constructor_beside_a_constructor_template() {
 }
 
 /// A constructor template each of whose parameters has a default or is a pack
-/// is a default constructor, of a class as of a class template. One which
-/// `std::enable_if` may take away is offered for a class, where C++ checks it,
-/// and claimed through no class template: `sm_CtCon` has no default constructor.
+/// is a default constructor, of a class as of a class template. One is offered
+/// for a class, where C++ checks it, even where `std::enable_if` may take it
+/// away, and claimed through no class template: `sm_CtCon` has no default
+/// constructor, and the body of the one of `sm_CtTpl` is compiled on use.
 #[test]
 fn test_default_constructor_which_is_a_constructor_template() {
     let hdr = indoc! {"
@@ -298,7 +301,6 @@ fn test_default_constructor_which_is_a_constructor_template() {
             assert_eq!(ffi::sm_CtTem::new().within_unique_ptr().get(), 43);
             assert_eq!(ffi::sm_CtSfi::new().within_unique_ptr().get(), 44);
             assert_eq!(ffi::sm_DCtPro::new().within_unique_ptr().got(), 45);
-            assert_eq!(ffi::sm_DCtTpl::new().within_unique_ptr().got(), 46);
             let _ = ffi::sm_DCtVar::new().within_unique_ptr();
         },
         directives_from_lists(
@@ -319,6 +321,7 @@ fn test_default_constructor_which_is_a_constructor_template() {
         None,
         Some(make_checks(vec![make_string_absence_finder(vec![
             "sm_CtPro_new_autocxx".to_string(),
+            "sm_DCtTpl_new_autocxx".to_string(),
             "sm_DCtCon_new_autocxx".to_string(),
         ])])),
         None,
@@ -604,12 +607,12 @@ fn test_moving_a_const_member_beside_a_constructor_template() {
         #include <cstdint>
         #include <memory>
         template <typename U> struct sm_Tag {};
-        template <typename T> struct sm_Lv {
+        struct sm_Lv {
             sm_Lv() : v(51) {}
             sm_Lv(const sm_Lv& o) : v(o.v + 1) {}
             template <typename U> sm_Lv(const U&) = delete;
             template <typename U> sm_Lv(sm_Tag<U>&&) = delete;
-            T v;
+            int32_t v;
         };
         struct sm_Pub {
             sm_Pub() : v(61) {}
@@ -619,7 +622,7 @@ fn test_moving_a_const_member_beside_a_constructor_template() {
         };
         struct sm_HLv {
             sm_HLv() {}
-            const sm_Lv<int32_t> m;
+            const sm_Lv m;
             std::unique_ptr<int32_t> p;
             int32_t get() const { return m.v; }
         };
@@ -687,8 +690,9 @@ fn test_special_members_through_a_member_naming_a_parameter() {
 
 /// `T(const volatile T&)` copies a `volatile` member and binds to no rvalue
 /// ([dcl.init.ref]/5), so a class holding a `const` member with that copy
-/// constructor and no move constructor cannot be moved. Both hold for a
-/// class template's as for a class's.
+/// constructor and no move constructor cannot be moved. A class template's
+/// takes part in overload resolution as a class's does, but its body is compiled
+/// only on use, so no copy is claimed through it.
 #[test]
 fn test_special_members_through_a_const_volatile_copy() {
     let hdr = indoc! {"
@@ -697,6 +701,7 @@ fn test_special_members_through_a_const_volatile_copy() {
         template <typename T> struct sm_CV { sm_CV() {} sm_CV(const volatile sm_CV&) {} T value{}; };
         struct sm_CVP { sm_CVP() {} sm_CVP(const volatile sm_CVP&) {} int32_t value = 0; };
         struct sm_HVol { volatile sm_CV<int32_t> m; };
+        struct sm_HVolP { volatile sm_CVP m; };
         struct sm_HConst { sm_HConst() {} const sm_CV<int32_t> m; std::unique_ptr<int32_t> p; };
         struct sm_HConstP { sm_HConstP() {} const sm_CVP m; std::unique_ptr<int32_t> p; };
     "};
@@ -704,11 +709,12 @@ fn test_special_members_through_a_const_volatile_copy() {
         "",
         hdr,
         quote! {
-            static_assertions::assert_impl_all!(ffi::sm_HVol: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HVolP: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HVol: autocxx::moveit::CopyNew);
             static_assertions::assert_not_impl_any!(ffi::sm_HConst: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
             static_assertions::assert_not_impl_any!(ffi::sm_HConstP: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
         },
-        &["sm_HVol", "sm_HConst", "sm_HConstP"],
+        &["sm_HVol", "sm_HVolP", "sm_HConst", "sm_HConstP"],
         &[],
     );
 }
@@ -768,6 +774,249 @@ fn test_special_members_through_a_vector_member() {
             static_assertions::assert_impl_all!(ffi::sm_Nested: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
         },
         &["sm_Bag", "sm_Ints", "sm_Ptrs", "sm_Nested"],
+        &[],
+    );
+}
+
+/// C++ compiles what a class template provides only when something uses it
+/// ([temp.inst]/3): the body of a constructor and a default member initializer.
+/// The instantiation declares the member all the same, so nothing is claimed
+/// through one: none of what is missing here compiles.
+#[test]
+fn test_no_special_members_through_a_definition_compiled_on_use() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct sm_NoCopy { sm_NoCopy() {} sm_NoCopy(const sm_NoCopy&) = delete; };
+        struct sm_NoDefault { sm_NoDefault(int32_t) {} };
+        template <typename T> struct sm_UCopy {
+            sm_UCopy() = default;
+            sm_UCopy(const sm_UCopy& other) : value(other.value) {}
+            T value;
+        };
+        template <typename T> struct sm_UMove {
+            sm_UMove() = default;
+            sm_UMove(sm_UMove&& other) : value(std::move(other.value)) {}
+            T value;
+        };
+        template <typename T> struct sm_UDefault { sm_UDefault() {} T value; };
+        template <typename T> struct sm_UVariadic {
+            template <typename... U> sm_UVariadic(U&&...) {}
+            T value;
+        };
+        template <typename T> struct sm_UEmpty { T value{}; };
+        template <typename T> struct sm_UValue { T value = nullptr; };
+        struct sm_HCopy { sm_UCopy<sm_NoCopy> m; };
+        struct sm_DCopy : sm_UCopy<sm_NoCopy> {};
+        struct sm_HHCopy { sm_HCopy m; };
+        struct sm_HMove { sm_UMove<sm_NoCopy> m; };
+        struct sm_HDefault { sm_UDefault<sm_NoDefault> m; };
+        struct sm_HVariadic { sm_UVariadic<sm_NoDefault> m; };
+        struct sm_HEmpty { sm_UEmpty<sm_NoDefault> m; };
+        struct sm_HValue { sm_UValue<int32_t> m; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_not_impl_any!(ffi::sm_HCopy: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DCopy: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HHCopy: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HMove: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            let _ = ffi::sm_HCopy::new().within_unique_ptr();
+            let _ = ffi::sm_HHCopy::new().within_unique_ptr();
+            let _ = ffi::sm_HMove::new().within_unique_ptr();
+            static_assertions::assert_impl_all!(ffi::sm_HDefault: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_impl_all!(ffi::sm_HValue: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        },
+        directives_from_lists(
+            &[
+                "sm_HCopy",
+                "sm_DCopy",
+                "sm_HHCopy",
+                "sm_HMove",
+                "sm_HDefault",
+                "sm_HVariadic",
+                "sm_HEmpty",
+                "sm_HValue",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(
+                ["HDefault", "HVariadic", "HEmpty", "HValue"]
+                    .map(|class| format!("sm_{class}_new_autocxx"))
+                    .to_vec(),
+            ),
+            make_string_finder(vec![
+                "it uses the copy constructor of its base class `sm_UCopy<sm_NoCopy>`".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// The destructor of a class template is compiled only on use as well, and so
+/// is a virtual member function, which the virtual table names. Either keeps a
+/// class holding an instantiation from having any special member claimed. No
+/// such object can be destroyed here, so what is generated is read alone.
+#[test]
+fn test_no_special_members_through_an_object_compiled_on_use() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct sm_UDestroy { ~sm_UDestroy() { value.missing(); } T value; };
+        struct sm_HDestroy { sm_UDestroy<int32_t> m; };
+        template <typename T> struct sm_UVirtual { virtual ~sm_UVirtual() = default; virtual void go() { value.missing(); } T value; };
+        template <typename T> struct sm_UPure { virtual ~sm_UPure() = default; virtual void go() = 0; T value; };
+        template <typename T> struct sm_UOverride : sm_UPure<T> { void go() { this->value.missing(); } };
+        struct sm_HVirtual { sm_UVirtual<int32_t> m; };
+        struct sm_HOverride { sm_UOverride<int32_t> m; };
+        template <typename T> struct sm_UConvert { virtual ~sm_UConvert() = default; virtual operator int32_t() const { return value.missing(); } T value; };
+        struct sm_HConvert { sm_UConvert<int32_t> m; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["sm_HDestroy", "sm_HVirtual", "sm_HOverride", "sm_HConvert"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks_without_building(vec![Box::new(
+            CppMatcher::new(
+                &["sm_HDestroy", "sm_HVirtual", "sm_HOverride", "sm_HConvert"],
+                &[
+                    "construct<::sm_HDestroy>",
+                    "construct<::sm_HVirtual>",
+                    "construct<::sm_HOverride>",
+                    "construct<::sm_HConvert>",
+                    "::sm_HDestroy()",
+                    "::sm_HVirtual()",
+                    "::sm_HOverride()",
+                    "::sm_HConvert()",
+                ],
+            ),
+        )])),
+        None,
+    );
+}
+
+/// A class may ask for its special members with `= default`, which uses its
+/// members' as an implicit one does. A function returning a `const` object is
+/// kept: only what is known to be missing keeps C++ from moving one.
+#[test]
+fn test_defaulted_special_members_over_a_definition_compiled_on_use() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_DefNoCopy { sm_DefNoCopy() {} sm_DefNoCopy(const sm_DefNoCopy&) = delete; };
+        template <typename T> struct sm_DefU {
+            sm_DefU() = default;
+            sm_DefU(const sm_DefU& other) : value(other.value) {}
+            T value{};
+        };
+        struct sm_DefH {
+            sm_DefH() = default;
+            sm_DefH(const sm_DefH&) = default;
+            sm_DefU<sm_DefNoCopy> m;
+            int32_t get() const { return 71; }
+        };
+        struct sm_ConstRet { sm_DefU<int32_t> m; int32_t get() const { return m.value + 72; } };
+        inline const sm_ConstRet sm_make_const() { return {}; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_DefH::new().within_unique_ptr().get(), 71);
+            static_assertions::assert_not_impl_any!(ffi::sm_DefH: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            assert_eq!(ffi::sm_make_const().within_unique_ptr().get(), 72);
+        },
+        &["sm_DefH", "sm_ConstRet", "sm_make_const"],
+        &[],
+    );
+}
+
+/// C++ checks a default member initializer which depends on no template
+/// parameter where it reads the template, and `{}` is the member's default
+/// constructor, so these keep the default constructor. One template derives
+/// from another instantiation of itself.
+#[test]
+fn test_default_constructor_beside_a_checked_default_member_initializer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        constexpr int32_t sm_kInit = 80;
+        enum sm_Mode { sm_ModeA, sm_ModeB };
+        template <typename T> struct sm_Init {
+            int32_t n = sm_kInit;
+            sm_Mode mode = sm_ModeB;
+            std::string s = \"{a = b}\";
+            T* p = nullptr;
+            T value{};
+        };
+        struct sm_HInit {
+            sm_Init<int32_t> m;
+            int32_t get() const { return m.n + m.mode + static_cast<int32_t>(m.s.size()); }
+        };
+        template <int32_t N> struct sm_Chain : sm_Chain<N - 1> { void go() {} int32_t c = 0; };
+        template <> struct sm_Chain<0> {};
+        struct sm_HChain { sm_Chain<2> m; int32_t get() const { return 81; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_HInit::new().within_unique_ptr().get(), 88);
+            static_assertions::assert_impl_all!(ffi::sm_HInit: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        },
+        &["sm_HInit", "sm_HChain"],
+        &[],
+    );
+}
+
+/// A parameter a call leaves to its default argument may have a type which does
+/// not exist, which takes a constructor template out of overload resolution. The
+/// deleted one here then takes no `const` member, which its class's copy
+/// constructor moves.
+#[test]
+fn test_moving_a_const_member_beside_a_constrained_deleted_constructor_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct sm_Sfinae {
+            sm_Sfinae() : v(91) {}
+            sm_Sfinae(const sm_Sfinae& o) : v(o.v + 1) {}
+            template <typename U> sm_Sfinae(U&&, typename U::missing* = nullptr) = delete;
+            int32_t v;
+        };
+        struct sm_Plain {
+            sm_Plain() {}
+            sm_Plain(const sm_Plain&) {}
+            template <typename U> sm_Plain(U&&, int32_t = 0) = delete;
+        };
+        struct sm_HSfinae {
+            const sm_Sfinae m;
+            std::unique_ptr<int32_t> p;
+            int32_t get() const { return m.v; }
+        };
+        struct sm_HPlain { const sm_Plain m; std::unique_ptr<int32_t> p; };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            autocxx::prelude::moveit! {
+                let mut held = ffi::sm_HSfinae::new();
+                let moved = autocxx::moveit::new::mov(held);
+            }
+            assert_eq!(moved.get(), 92);
+            static_assertions::assert_not_impl_any!(ffi::sm_HPlain: autocxx::moveit::MoveNew);
+        },
+        &["sm_HSfinae", "sm_HPlain"],
         &[],
     );
 }

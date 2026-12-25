@@ -1247,8 +1247,23 @@ which declares one has no implicit default constructor. One whose parameters
 all have defaults or are packs, as in `template <class... T> Widget(T&&...)`, is
 itself a default constructor and gives `new()`, unless it is deleted. Where
 something may constrain it, such as `std::enable_if_t`, a class still gets
-`new()` for your C++ compiler to check and nothing is claimed for an
-instantiation of a class template.
+`new()` for your C++ compiler to check. Nothing is claimed for an instantiation
+of a class template.
+
+C++ compiles what a class template provides only when something uses it. The
+copy constructor `Wrapper(const Wrapper& o) : value(o.value) {}` is there for
+`Wrapper<T>` whatever `T` is, and calling it is an error where `T` cannot be
+copied. `autocxx` cannot tell beforehand, so a class with a base or member of
+such a type does not get what would use:
+
+* a constructor the class template writes out, not as `= default`
+* a default member initializer which depends on a template parameter, other than
+  `{}` or `nullptr` for a pointer, which only the default constructor uses.
+
+Where the class template writes out its destructor, has a virtual member function
+which is not pure or computes the `noexcept` of a defaulted constructor or
+destructor, the class counts as holding something un-analyzed. You can write the
+constructor out in the class itself, where your C++ compiler checks it.
 
 C++ may also pick a constructor template such as `template <class U> Widget(U&&)`
 ahead of `Widget(const Widget&)` for moving a `Widget`. Where that template is
