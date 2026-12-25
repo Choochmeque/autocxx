@@ -8,7 +8,7 @@
 
 use crate::conversion::generated_names;
 use crate::conversion::name_index::{first_free_by, Entry, Kind, NameIndex, Phase, Scope};
-use crate::types::Namespace;
+use crate::types::{validate_ident_ok_for_cxx, Namespace};
 use std::collections::HashMap;
 
 /// Numbers the names functions take in the bridge. The names themselves live
@@ -42,6 +42,10 @@ impl BridgeNameTracker {
     ///
     /// Every name handed out, numbered ones included, is given in the index:
     /// a real function may be called what another's numbering produces.
+    ///
+    /// A name cxx refuses is never used as it is: bindgen's `__` for a
+    /// function C++ calls `_` takes the qualified form, which joins it
+    /// without a `__`.
     pub fn get_unique_cxx_bridge_name(
         &mut self,
         names: &mut NameIndex,
@@ -55,7 +59,9 @@ impl BridgeNameTracker {
         } else {
             found_name
         };
-        if names.give(&Scope::Bridge, found_name, entry.clone()) {
+        if validate_ident_ok_for_cxx(found_name).is_ok()
+            && names.give(&Scope::Bridge, found_name, entry.clone())
+        {
             // Oh, good, we can use this function name as-is.
             return found_name.to_string();
         }
@@ -204,6 +210,21 @@ mod tests {
         assert_eq!(
             bnt.get_unique_cxx_bridge_name(&mut names, Some("Lead"), "new", &ns),
             "ns_Lead_new_autocxx_autocxx1"
+        );
+    }
+
+    #[test]
+    fn test_name_cxx_refuses_is_qualified() {
+        let mut bnt = BridgeNameTracker::new();
+        let mut names = NameIndex::default();
+        let ns = Namespace::from_user_input("ns");
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(&mut names, None, "__", &ns),
+            "ns_"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(&mut names, Some("Ty"), "__", &Namespace::new()),
+            "Ty_"
         );
     }
 }
