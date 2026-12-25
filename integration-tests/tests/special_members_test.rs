@@ -1242,7 +1242,7 @@ fn test_moving_past_a_subobject_with_a_deleted_move() {
         struct sm_HoldsNoMove { sm_NoMove m; int32_t get() const { return 13; } };
         struct sm_DerivesNoMove : sm_NoMove { int32_t get() const { return 15; } };
         template <typename T> struct sm_DefMove {
-            sm_DefMove() {}
+            sm_DefMove() = default;
             sm_DefMove(const sm_DefMove&) = default;
             sm_DefMove(sm_DefMove&&) = default;
             T m;
@@ -1432,6 +1432,82 @@ fn test_no_implicit_move_where_another_constructor_may_be_picked() {
             "sm_HoldsTplMissing",
             "sm_PrivDefMove",
             "sm_HoldsPrivDefMove",
+        ],
+        &[],
+    );
+}
+
+/// Where a class has no move constructor, `template <class U> T(U&&)` takes an
+/// rvalue of it ahead of the copy constructor, so C++ does not delete the move
+/// constructor of a class holding one and compiles the template's body for it.
+/// The copy constructor of the class holding it does not stand in then. One
+/// which certainly takes the rvalue and is deleted or private does delete that
+/// move constructor, and the copy constructor moves the class.
+#[test]
+fn test_no_move_by_the_copy_where_a_constructor_template_takes_the_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_TakesAny {
+            sm_TakesAny() {}
+            sm_TakesAny(const sm_TakesAny&) {}
+            sm_TakesAny(const volatile sm_TakesAny&) {}
+            template <typename U> sm_TakesAny(U&& other) { other.missing(); }
+        };
+        struct sm_HoldsAny { sm_TakesAny m; };
+        struct sm_DerivesAny : sm_TakesAny {};
+        struct sm_HoldsHoldsAny { sm_HoldsAny m; };
+        struct sm_HoldsVolAny { volatile sm_TakesAny m; };
+        template <typename T> struct sm_TakesAnyT {
+            sm_TakesAnyT() = default;
+            sm_TakesAnyT(const sm_TakesAnyT&) = default;
+            template <typename U> sm_TakesAnyT(U&& other) { other.missing(); }
+            T v{};
+        };
+        struct sm_HoldsAnyT { sm_TakesAnyT<int32_t> m; };
+        struct sm_DefaultsAny {
+            sm_DefaultsAny() = default;
+            sm_DefaultsAny(const sm_DefaultsAny&) = default;
+            sm_DefaultsAny(sm_DefaultsAny&&) = default;
+            sm_TakesAny m;
+        };
+        struct sm_Refuses {
+            sm_Refuses() : v(95) {}
+            sm_Refuses(const sm_Refuses& other) : v(other.v + 1) {}
+            template <typename U> sm_Refuses(U&&) = delete;
+            int32_t v;
+        };
+        struct sm_HoldsRefuses { sm_Refuses m; int32_t get() const { return m.v; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_impl_all!(ffi::sm_HoldsAny: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesAny: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsHoldsAny: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsVolAny: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsAnyT: autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DefaultsAny: autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsAny: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DerivesAny: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsHoldsAny: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsVolAny: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_HoldsAnyT: autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_DefaultsAny: autocxx::moveit::MoveNew);
+            autocxx::prelude::moveit! {
+                let mut held = ffi::sm_HoldsRefuses::new();
+                let moved = autocxx::moveit::new::mov(held);
+            }
+            assert_eq!(moved.get(), 96);
+        },
+        &[
+            "sm_HoldsAny",
+            "sm_DerivesAny",
+            "sm_HoldsHoldsAny",
+            "sm_HoldsVolAny",
+            "sm_HoldsAnyT",
+            "sm_DefaultsAny",
+            "sm_HoldsRefuses",
         ],
         &[],
     );
