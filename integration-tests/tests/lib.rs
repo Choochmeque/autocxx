@@ -36,6 +36,7 @@ mod qualified_names_test;
 mod qualifiers_and_using_test;
 mod refusal_notes_test;
 mod soundness_test;
+mod special_members_test;
 mod subclass_peer_test;
 mod subclass_sync_test;
 mod template_positions_test;

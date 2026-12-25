@@ -1232,6 +1232,56 @@ generating a `make_unique` or `CopyNew` or `MoveNew` for a type which permits
 the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.
 
+A base or member which is an instantiation of a class template, such as
+`Wrapper<int>`, is analyzed as that instantiation. `autocxx` runs the same
+rules over the class template's bases and members, with the arguments in place
+of the template's parameters, and over the constructors, destructor and
+assignment operators the class template declares. A copy constructor of the
+class template whose parameter `autocxx` cannot read is taken to be `T(T&)`,
+which copies no `const` object. A base of the class template which names one of
+its parameters, `B<T>`, is analyzed as the instantiation it becomes. This covers
+an instantiation of the primary template only.
+
+A constructor template counts as a constructor, so a class or class template
+which declares one has no implicit default constructor. One whose parameters
+all have defaults or are packs, as in `template <class... T> Widget(T&&...)`, is
+itself a default constructor and gives `new()`, unless it is deleted. Where
+something may constrain it, such as `std::enable_if_t`, a class still gets
+`new()` for your C++ compiler to check and nothing is claimed for an
+instantiation of a class template.
+
+C++ may also pick a constructor template such as `template <class U> Widget(U&&)`
+ahead of `Widget(const Widget&)` for moving a `Widget`. Where that template is
+deleted or private, nothing which would move a `Widget` through its copy
+constructor gets `MoveNew`. Where `autocxx` cannot tell whether C++ picks it, a
+class still gets the `MoveNew` for your C++ compiler to check and nothing is
+claimed for an instantiation of a class template.
+
+These count as un-analyzed:
+
+* An explicit or partial specialization. It declares members of its own, which
+  `autocxx` does not see.
+* An instantiation of a class template which has a constructor, the destructor or
+  an `operator=` specialized for some arguments or declared with a `requires`
+  clause. Its special members depend on the arguments.
+* A class template with a base naming a parameter, where the base's class
+  template has an explicit or partial specialization anywhere or `bindgen`
+  writes the base without part of what its arguments say, as it writes
+  `B<const T>` and `B<T *>` as `B<T>`.
+* A class template with a member naming a parameter in the arguments of another
+  class template, as `B<T>` does. A member of type `T`, a pointer, an array of
+  `T` or a standard type such as `std::unique_ptr<T>` is analyzed.
+* An instantiation whose class template `bindgen` could only write as bytes,
+  which is any with a non-type parameter.
+* An instantiation with an argument the header only declares. The constructors
+  C++ writes for it destroy its members and that can need the argument
+  complete.
+
+A `std::vector` member can be copied where its element type can be: a pointer,
+a `std::vector` whose own element can be copied, or a type whose copy
+constructor `autocxx` found callable. C++ declares the vector's copy
+constructor whatever the element, but calling it copies each element.
+
 A `const` member with a default member initializer (`const int x = 5;`)
 keeps the default constructor which C++ would otherwise delete, and `autocxx`
 binds it. So does a `const` member of a class type which gives itself a value

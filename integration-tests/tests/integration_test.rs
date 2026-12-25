@@ -72492,12 +72492,15 @@ fn test_instantiation_base_beside_its_generated_template() {
     run_test("", hdr, rs, &["di_St", "di_B2", "di_make_b2"], &[]);
 }
 
-/// The notes on such a class name the instantiation, not the template.
+/// The notes on such a class name the instantiation, not the template. The
+/// base is an explicit specialization, whose members bindgen does not report,
+/// so autocxx cannot run C++'s rules for it.
 #[test]
 fn test_instantiation_base_notes_name_the_instantiation() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct di_St2 { T t; };
+        template <> struct di_St2<int> { int t; };
         class di_B2n : public di_St2<int> { public: uint32_t di_bar() const { return 2; } };
     "};
     run_test_ex(
