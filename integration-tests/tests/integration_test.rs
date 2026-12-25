@@ -62298,15 +62298,9 @@ fn test_va_list_refused_through_an_alias_chain() {
 }
 
 /// `<cstdarg>` provides `std::va_list` as a using-declaration for the global
-/// one, so that is a spelling a header can reach it by. On the ABIs where the
-/// typedef points at a struct - the ones google/autocxx#1262 is about - it is
-/// refused like any other route to it.
-///
-/// Where the typedef is `char *`, which is arm64 Apple and Windows, this route
-/// does bind: bindgen resolves the using-declaration and hands over `*mut
-/// c_char` with the name gone, so there is nothing left for autocxx to
-/// recognise. That is the same type under its own name rather than a wrong one,
-/// which is why the tests below are the two struct ABIs.
+/// one, so that is a spelling a header can reach it by. It is refused like any
+/// other route to it, on the ABIs where the typedef points at a struct - the
+/// ones google/autocxx#1262 is about - and on those where it is `char *`.
 #[test]
 fn test_va_list_through_a_using_declaration_refused_on_aapcs64() {
     assert_va_list_using_declaration_refused("aarch64-unknown-linux-gnu");
@@ -62315,6 +62309,170 @@ fn test_va_list_through_a_using_declaration_refused_on_aapcs64() {
 #[test]
 fn test_va_list_through_a_using_declaration_refused_on_x86_64_sysv() {
     assert_va_list_using_declaration_refused("x86_64-unknown-linux-gnu");
+}
+
+#[test]
+fn test_va_list_through_a_using_declaration_refused_on_arm64_apple() {
+    assert_va_list_using_declaration_refused("arm64-apple-macosx");
+}
+
+#[test]
+fn test_va_list_through_a_using_declaration_refused_on_windows() {
+    assert_va_list_using_declaration_refused("x86_64-pc-windows-msvc");
+}
+
+/// `<cstdint>` brings its names into `std` with using-declarations as well.
+/// These bind as the builtin type each is an alias of.
+#[test]
+fn test_fixed_width_integers_through_a_using_declaration_bind_as_builtins() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline std::int8_t fx_i8(std::int8_t v) { return v; }
+        inline std::uint8_t fx_u8(std::uint8_t v) { return v; }
+        inline std::int16_t fx_i16(std::int16_t v) { return v; }
+        inline std::uint16_t fx_u16(std::uint16_t v) { return v; }
+        inline std::int32_t fx_i32(std::int32_t v) { return v; }
+        inline std::uint32_t fx_u32(const std::uint32_t& v) { return v; }
+        inline std::int64_t fx_i64(std::int64_t v) { return v; }
+        inline std::uint64_t fx_u64(std::uint64_t v) { return v; }
+        inline std::size_t fx_size() { return 5; }
+        inline bool fx_is_size(std::size_t v) { return v == 5; }
+    "};
+    // `int64_t` is `long` on some targets and `long long` on others, so the
+    // newtype is inferred. So is `std::size_t`'s type: it is `usize` where the
+    // standard library declares the name in `std` and a builtin's newtype where
+    // it is a using-declaration, as Microsoft's is.
+    let rs = quote! {
+        assert_eq!(ffi::fx_i8(-1i8), -1i8);
+        assert_eq!(ffi::fx_u8(1u8), 1u8);
+        assert_eq!(ffi::fx_i16(autocxx::c_short(-2)), autocxx::c_short(-2));
+        assert_eq!(ffi::fx_u16(autocxx::c_ushort(2)), autocxx::c_ushort(2));
+        assert_eq!(ffi::fx_i32(autocxx::c_int(-3)), autocxx::c_int(-3));
+        assert_eq!(ffi::fx_u32(&autocxx::c_uint(3)), autocxx::c_uint(3));
+        assert_eq!(ffi::fx_i64((-4i64).into()).0, -4i64);
+        assert_eq!(ffi::fx_u64(4u64.into()).0, 4u64);
+        assert!(ffi::fx_is_size(ffi::fx_size()));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_i8",
+            "fx_u8",
+            "fx_i16",
+            "fx_u16",
+            "fx_i32",
+            "fx_u32",
+            "fx_i64",
+            "fx_u64",
+            "fx_size",
+            "fx_is_size",
+        ],
+        &[],
+    );
+}
+
+/// Only `va_list` keeps its alias. Any other alias of a pointer, named through a
+/// using-declaration, binds as the pointer written out: with the pointee's
+/// builtin type, whatever the alias is called, as a parameter and as a template
+/// argument.
+#[test]
+fn test_pointer_aliases_through_a_using_declaration_bind_as_written_out() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <vector>
+        typedef uint32_t* fx_WordPtr;
+        typedef int* fx_IntPtr;
+        typedef char* type;
+        template <typename T> struct fx_Box { T value; };
+        namespace fx_ns { using ::fx_WordPtr; using ::fx_IntPtr; using ::type; }
+        inline void fx_set(const fx_ns::fx_WordPtr p) { *p = 7; }
+        inline void fx_set_direct(fx_WordPtr p) { *p = 8; }
+        inline int fx_named_type(fx_ns::type p) { return *p; }
+        inline const std::vector<fx_ns::fx_IntPtr>* fx_vector() {
+            static const std::vector<fx_ns::fx_IntPtr> v(2, nullptr);
+            return &v;
+        }
+        inline int fx_count(const std::vector<fx_ns::fx_IntPtr>* v) { return static_cast<int>(v->size()); }
+        inline const fx_Box<fx_ns::fx_IntPtr>* fx_box() {
+            static const fx_Box<fx_ns::fx_IntPtr> b = {nullptr};
+            return &b;
+        }
+        inline bool fx_is_empty(const fx_Box<fx_ns::fx_IntPtr>* b) { return !b->value; }
+    "};
+    let rs = quote! {
+        let mut word = autocxx::c_uint(0);
+        unsafe { ffi::fx_set(&mut word) };
+        assert_eq!(word, autocxx::c_uint(7));
+        let mut word = 0u32;
+        unsafe { ffi::fx_set_direct(&mut word) };
+        assert_eq!(word, 8u32);
+        let mut letter: std::os::raw::c_char = 5;
+        assert_eq!(unsafe { ffi::fx_named_type(&mut letter) }, autocxx::c_int(5));
+        let v: *const ffi::std_vector_int_ptr_AutocxxConcretePtr = ffi::fx_vector();
+        assert_eq!(unsafe { ffi::fx_count(v) }, autocxx::c_int(2));
+        let b: *const ffi::fx_Box_int_ptr_AutocxxConcretePtr = ffi::fx_box();
+        assert!(unsafe { ffi::fx_is_empty(b) });
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_set",
+            "fx_set_direct",
+            "fx_named_type",
+            "fx_vector",
+            "fx_count",
+            "fx_box",
+            "fx_is_empty",
+        ],
+        &[],
+    );
+}
+
+/// A `va_list` declared twice, with a using-declaration after each, is one
+/// typedef, and an alias of it is `va_list` too. One declared in a namespace,
+/// in an `extern "C"` block or not, is not the standard one.
+#[test]
+fn test_va_list_redeclared_between_using_declarations_is_refused() {
+    let hdr = indoc! {"
+        typedef char* va_list;
+        namespace fx_first { using ::va_list; }
+        typedef char* va_list;
+        namespace fx_second { using ::va_list; }
+        typedef va_list fx_Args;
+        namespace fx_second { using ::fx_Args; }
+        namespace fx_own { typedef char* va_list; }
+        namespace fx_third { using fx_own::va_list; }
+        namespace fx_own_c { extern \"C\" { typedef char* va_list; } }
+        namespace fx_fourth { using fx_own_c::va_list; }
+        class G {
+        public:
+            G() {}
+            void take_first(fx_first::va_list ap) { (void)ap; }
+            void take_second(fx_second::va_list ap) { (void)ap; }
+            void take_alias(fx_second::fx_Args ap) { (void)ap; }
+            int take_own(fx_third::va_list ap) const { return ap ? 1 : 0; }
+            int take_own_c(fx_fourth::va_list ap) const { return ap ? 1 : 0; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["G"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["--target=arm64-apple-macosx"]),
+        Some(make_checks_without_building(vec![Box::new(
+            CppMatcher::new(
+                &["take_own", "take_own_c"],
+                &["take_first", "take_second", "take_alias"],
+            ),
+        )])),
+        None,
+    );
 }
 
 /// Spelled the way `<cstdarg>` spells it, but written out so that the fixture
@@ -62384,13 +62542,20 @@ fn test_trailing_member_comments_lose_their_marker() {
     );
 }
 
-/// Through a using-declaration the parameter keeps its dedicated note on the
-/// two struct ABIs, whatever libclang hands over: the typedef, or the record
-/// it names, which AAPCS64 calls `std::__va_list` and newer libclang reports
-/// as `__va_list` at the top level. No struct of the record is emitted.
+/// Through a using-declaration the parameter keeps its dedicated note on every
+/// ABI, whatever libclang hands over: the typedef, the record it names, which
+/// AAPCS64 calls `std::__va_list` and newer libclang reports as `__va_list` at
+/// the top level, or the typedef of `char *` on arm64 Apple platforms and on
+/// Windows. No struct of the record is emitted.
 #[test]
 fn test_va_list_through_a_using_declaration_keeps_its_note() {
-    for triple in ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"] {
+    for triple in [
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "arm64-apple-macosx",
+        "x86_64-pc-windows-msvc",
+        "x86_64-pc-windows-gnu",
+    ] {
         let hdr = indoc! {"
             #include <stdarg.h>
             namespace mystd { using ::va_list; }
