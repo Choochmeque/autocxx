@@ -434,3 +434,96 @@ fn test_templates_named_otherwise_or_like_an_overload_are_not_noted() {
         None,
     );
 }
+
+/// bindgen writes a member, a base or a static data member of an
+/// instantiation without the arguments of the parameters the template does
+/// not use, `Handle<Item>` for `Handle<Item, TagA>`, for which C++ has no
+/// specialization ([temp.arg]/4). Each is the instantiation a parameter of
+/// that type is: the member's accessor hands back what the function takes,
+/// and the notes name the base by all its arguments.
+#[test]
+fn test_members_and_bases_of_a_template_dropping_a_parameter_name_all_its_arguments() {
+    let hdr = indoc! {"
+        #include <memory>
+        template <typename T, typename Tag> struct Handle {
+            Handle() : p(nullptr) {}
+            T* p;
+        };
+        struct Item { int x; };
+        struct TagA {};
+        struct Store { Handle<Item, TagA> h; int n = 5; };
+        struct DerivedStore : Handle<Item, TagA> { int y = 6; };
+        struct StaticStore { static Handle<Item, TagA> s; };
+        inline std::unique_ptr<Store> make_store() { return std::unique_ptr<Store>(new Store()); }
+        inline int useh(const Handle<Item, TagA>& h) { return h.p ? 1 : 0; }
+    "};
+    run_test_ex(
+        "Handle<Item, TagA> StaticStore::s;",
+        hdr,
+        quote! {
+            let store = ffi::make_store();
+            assert_eq!(ffi::useh(store.h()), autocxx::c_int(0));
+        },
+        quote! {
+            generate!("Store")
+            generate!("DerivedStore")
+            generate!("StaticStore")
+            generate!("make_store")
+            generate!("useh")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "its base class `Handle<Item, TagA>`, a class template instantiation".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "Handle_Item_AutocxxConcrete".to_string(),
+                "Handle<Item>".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A member written through an alias template which reorders the arguments
+/// of what it aliases is the specialization the alias names
+/// ([temp.alias]/2): `Flip<X, Y>` is `E<Y, X>`, which bindgen writes
+/// `E<X, Y>`. The member's accessor hands back what a parameter of the same
+/// spelling takes.
+#[test]
+fn test_member_through_a_reordering_alias_template_is_its_specialization() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct X { uint32_t x; };
+        struct Y { uint32_t y; };
+        template <class A, class B> struct E { A a; B b; };
+        template <class A, class B> using Flip = E<B, A>;
+        struct Holder { Flip<X, Y> f; };
+        inline std::unique_ptr<Holder> make_holder() {
+            std::unique_ptr<Holder> holder(new Holder());
+            holder->f.a.y = 7;
+            holder->f.b.x = 8;
+            return holder;
+        }
+        inline uint32_t take(const Flip<X, Y>& e) { return e.a.y * 10 + e.b.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let holder = ffi::make_holder();
+            assert_eq!(ffi::take(holder.f()), 78);
+        },
+        quote! {
+            generate!("Holder")
+            generate!("make_holder")
+            generate!("take")
+        },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "E_X_Y_AutocxxConcrete".to_string(),
+        ])])),
+        None,
+    );
+}
