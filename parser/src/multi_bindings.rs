@@ -86,6 +86,17 @@ impl MultiBindings {
                 .map_err(|_| MultiBindingsErr::BindingsNotParseable)?),
         }
     }
+
+    /// The archive as the JSON the macro reads back from `AUTOCXX_RS_JSON_ARCHIVE`.
+    ///
+    /// # Panics
+    ///
+    /// Does not panic in practice: the archive maps integers to strings, which
+    /// JSON always encodes.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("integer keys and string values always encode as JSON")
+    }
 }
 
 #[cfg(test)]
@@ -120,7 +131,7 @@ mod tests {
         multi_bindings
             .insert(config2.get_hash(), quote! { second; })
             .unwrap();
-        let json = serde_json::to_string(&multi_bindings).unwrap();
+        let json = multi_bindings.to_json();
         let multi_bindings2: MultiBindings = serde_json::from_str(&json).unwrap();
         assert_eq!(
             multi_bindings2.get(config2.get_hash()).unwrap().to_string(),

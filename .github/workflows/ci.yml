@@ -753,6 +753,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --workspace --tests -- -Dclippy::all
       - run: cargo clippy -p autocxx-build --no-default-features --tests -- -Dclippy::all
+      # The engine without `reproduction_case`, which no workspace build
+      # selects: every crate depending on it takes its default features.
+      - run: cargo clippy -p autocxx-engine --no-default-features --features runtime --tests -- -Dclippy::all
 
   # Mention outdated dependencies
   outdated:
