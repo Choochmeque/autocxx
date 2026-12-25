@@ -41,6 +41,7 @@ use crate::vendored_bindgen::callbacks::{
 use crate::vendored_bindgen::callbacks::{CppLinkage, CppTypeFacts, LinkageFacts};
 use crate::vendored_bindgen::callbacks::{
     ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token, TokenKind,
+    UncheckedUse,
 };
 use crate::{
     conversion::{CppEffectiveName, CppName, CppType, Style},
@@ -1115,6 +1116,7 @@ pub struct UnindexedParseCallbackResults {
     /// explicit instantiation (182-specialized-class-templates.patch).
     specialized_templates: HashSet<DiscoveredItemId>,
     varying_templates: HashSet<DiscoveredItemId>,
+    unchecked_templates: HashMap<DiscoveredItemId, Vec<UncheckedUse>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
     /// What may stop the address of each member function a class declares
     /// being taken, by name.
@@ -1434,6 +1436,11 @@ impl UnindexedParseCallbackResults {
             .filter_map(|id| self.qualified_name(*id))
             .collect();
 
+        let unchecked_templates = self
+            .unchecked_templates
+            .iter()
+            .filter_map(|(id, uses)| Some((self.qualified_name(*id)?, uses.clone())))
+            .collect();
         let template_friend_operators = self
             .template_friend_operators
             .iter()
@@ -1578,6 +1585,7 @@ impl UnindexedParseCallbackResults {
             template_friend_operators,
             specialized_templates,
             varying_templates,
+            unchecked_templates,
             member_function_templates,
             member_attributes,
             conversion_functions,
@@ -1931,6 +1939,7 @@ pub struct ParseCallbackResults {
     /// primary template's for.
     specialized_templates: HashSet<QualifiedName>,
     varying_templates: HashSet<QualifiedName>,
+    unchecked_templates: HashMap<QualifiedName, Vec<UncheckedUse>>,
     /// The overloaded operators each class template declares friends, which
     /// are no members and so are kept apart from them.
     template_friend_operators: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -2804,6 +2813,15 @@ impl ParseCallbackResults {
         self.varying_templates.contains(name)
     }
 
+    /// Whether `unchecked` use of an implicit instantiation of the class
+    /// template `name` may instantiate a definition which does not compile
+    /// for its arguments, such as the body of a destructor `name` provides.
+    pub(crate) fn may_not_compile(&self, name: &QualifiedName, unchecked: UncheckedUse) -> bool {
+        self.unchecked_templates
+            .get(name)
+            .is_some_and(|uses| uses.contains(&unchecked))
+    }
+
     /// The overloaded operators bindgen reported a class template declares
     /// friends, in declaration order, each with the signature a static member
     /// of that template would be reported with.
@@ -3621,6 +3639,19 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_class_template_special_members_vary(&self, template: DiscoveredItemId) {
         self.results.borrow_mut().varying_templates.insert(template);
+    }
+
+    fn denote_class_template_use_unchecked(
+        &self,
+        template: DiscoveredItemId,
+        unchecked: UncheckedUse,
+    ) {
+        self.results
+            .borrow_mut()
+            .unchecked_templates
+            .entry(template)
+            .or_default()
+            .push(unchecked);
     }
 
     fn denote_template_member_function(

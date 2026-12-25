@@ -67,6 +67,11 @@ pub(super) enum SpecialMemberFound {
     Implicit,
     /// This covers being explicitly defaulted (when that is not deleted) or being user-defined.
     Explicit(CppVisibility),
+    /// C++ has it, and calling it may be an error: it uses a definition which
+    /// a template provides, and C++ instantiates one only when it is
+    /// used ([temp.inst]/3). Nothing is claimed which calls it, and nothing
+    /// which follows from its not being there.
+    Unchecked,
 }
 
 impl SpecialMemberFound {
@@ -142,6 +147,14 @@ pub enum WhyNoSpecialMember {
         /// constructor either, because the constructor could never be undone.
         member: SpecialMemberKind,
     },
+    /// The version of the member a base class or a field has is
+    /// [`SpecialMemberFound::Unchecked`].
+    DependencyUnchecked {
+        /// As in [`Self::DependencyLacksIt`].
+        dependency: String,
+        /// Which of its special member functions that is.
+        member: SpecialMemberKind,
+    },
     /// The class has a field of reference type and no default member
     /// initializer to bind it, which deletes the default constructor C++
     /// would otherwise have declared implicitly. Only that one: a constructor
@@ -193,6 +206,14 @@ pub enum WhyNoSpecialMember {
 }
 
 impl WhyNoSpecialMember {
+    /// What the member is, this being why it is not offered.
+    const fn found(&self) -> SpecialMemberFound {
+        match self {
+            Self::DependencyUnchecked { .. } => SpecialMemberFound::Unchecked,
+            _ => SpecialMemberFound::NotPresent,
+        }
+    }
+
     /// The note to leave in the generated documentation for a type which
     /// hasn't got `member`.
     pub(crate) fn describe(&self, member: SpecialMemberKind) -> String {
@@ -234,6 +255,16 @@ impl WhyNoSpecialMember {
                 member: dependency_member,
             } => format!(
                 "C++ gives this type no {member}, because its {dependency} has no accessible {}.",
+                special_member_to_string(*dependency_member)
+            ),
+            Self::DependencyUnchecked {
+                dependency,
+                member: dependency_member,
+            } => format!(
+                "autocxx has not given this type a {member}: it uses the {} of its {dependency}, \
+                 which comes from a template. C++ compiles the definition only when something \
+                 uses it, so nothing here shows that it compiles. Write the {member} out in the \
+                 C++ source, not as `= default`, or make one through a C++ factory function.",
                 special_member_to_string(*dependency_member)
             ),
             Self::ReferenceField { field: Some(field) } => format!(
@@ -436,9 +467,13 @@ fn first_dependency_lacking<const N: usize>(
         requirements(items_found)
             .into_iter()
             .find(|(_, met)| !met)
-            .map(|(member, _)| WhyNoSpecialMember::DependencyLacksIt {
-                dependency: dependency.clone(),
-                member,
+            .map(|(member, _)| {
+                let dependency = dependency.clone();
+                if items_found.is_unchecked(member) {
+                    WhyNoSpecialMember::DependencyUnchecked { dependency, member }
+                } else {
+                    WhyNoSpecialMember::DependencyLacksIt { dependency, member }
+                }
             })
     })
 }
@@ -458,6 +493,23 @@ fn lacks_const_copy(
 }
 
 impl ItemsFound {
+    /// Whether calling this constructor may be an error although it is there.
+    const fn is_unchecked(&self, member: SpecialMemberKind) -> bool {
+        const fn unchecked(found: SpecialMemberFound) -> bool {
+            matches!(found, SpecialMemberFound::Unchecked)
+        }
+        match member {
+            SpecialMemberKind::DefaultConstructor => unchecked(self.default_constructor),
+            SpecialMemberKind::CopyConstructor => {
+                unchecked(self.const_copy_constructor) || unchecked(self.non_const_copy_constructor)
+            }
+            SpecialMemberKind::MoveConstructor => {
+                unchecked(self.move_constructor) || unchecked(self.const_copy_constructor)
+            }
+            SpecialMemberKind::Destructor | SpecialMemberKind::AssignmentOperator => false,
+        }
+    }
+
     /// Whether the constructor which moves one is one the class declares:
     /// its move constructor, or the copy constructor standing in for one.
     pub(super) const fn moves_by_a_declared_constructor(&self) -> bool {
@@ -671,6 +723,12 @@ enum ExplicitFound {
     /// what made this worth telling apart from `UserDefined`. See
     /// <https://github.com/google/autocxx/issues/815>.
     Defaulted(CppVisibility),
+    /// One a class template provides, as an instantiation has it. C++
+    /// instantiates its body only when something calls it ([temp.inst]/3), so
+    /// it takes part in overload resolution and calling it may be an error:
+    /// `W(const W& o) : t(o.t) {}` is there whatever `T` is.
+    /// Nothing is claimed which calls it.
+    InstantiatedOnUse(CppVisibility),
     /// Note that this always means explicitly deleted, because this enum only represents
     /// explicit declarations.
     Deleted,
@@ -715,6 +773,7 @@ const fn found_only_if_defaulted(explicit: Option<&ExplicitFound>) -> SpecialMem
 const fn const_move_found(found: ExplicitFound) -> SpecialMemberFound {
     match found {
         ExplicitFound::UserDefined(visibility) => SpecialMemberFound::Explicit(visibility),
+        ExplicitFound::InstantiatedOnUse(_) => SpecialMemberFound::Unchecked,
         ExplicitFound::Deleted | ExplicitFound::Defaulted(_) | ExplicitFound::Multiple => {
             SpecialMemberFound::NotPresent
         }
@@ -726,6 +785,7 @@ const fn const_move_found(found: ExplicitFound) -> SpecialMemberFound {
 const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMemberFound {
     match explicit {
         Some(ExplicitFound::UserDefined(visibility)) => SpecialMemberFound::Explicit(*visibility),
+        Some(ExplicitFound::InstantiatedOnUse(_)) => SpecialMemberFound::Unchecked,
         _ => SpecialMemberFound::NotPresent,
     }
 }
@@ -791,7 +851,7 @@ fn const_rvalue_construction(facts: &ConstRvalueFacts) -> ConstRvalueConstructio
         return picks(moves);
     }
     match (facts.declared.copy, facts.implicit_copy) {
-        (Some(ExplicitFound::Multiple), _) => MayCompile,
+        (Some(ExplicitFound::Multiple), _) | (_, Some(SpecialMemberFound::Unchecked)) => MayCompile,
         // A public `= default` is deleted or not as the implicit one would be.
         (Some(ExplicitFound::Defaulted(CppVisibility::Public)), Some(copy)) => {
             if copy.callable_any() {
@@ -994,6 +1054,7 @@ pub(super) fn find_constructors_present(
             num_generics: 0usize,
             has_rvalue_reference_fields,
             specialization,
+            unchecked_initializers,
             ..
         } = entry
         {
@@ -1175,7 +1236,7 @@ pub(super) fn find_constructors_present(
                 .filter(|template| !(*specialization && template.may_be_constrained));
             let provides_default_constructor = matches!(
                 find_explicit(ExplicitKind::DefaultConstructor),
-                Some(ExplicitFound::UserDefined(_))
+                Some(ExplicitFound::UserDefined(_) | ExplicitFound::InstantiatedOnUse(_))
             ) || default_constructor_template
                 .is_some_and(|template| template.found().exists() && !template.may_be_constrained);
             // The instantiations among the bases, where `instantiable!` names
@@ -1385,7 +1446,11 @@ pub(super) fn find_constructors_present(
                     // constructed is not what C++ asks. Its destructor still
                     // is, which is why only this one slot is overridden.
                     // google/autocxx#816.
-                    if field_info.has_default_initializer {
+                    // A specialization's may be `{}`, which calls the default
+                    // constructor of a class.
+                    let initialized_by_value =
+                        !specialization || ty.as_ref().is_some_and(|ty| enums.contains(ty));
+                    if field_info.has_default_initializer && initialized_by_value {
                         items_found.default_constructor = SpecialMemberFound::Implicit;
                     }
                     // The rest of this analysis asks what a type can do. A
@@ -1514,10 +1579,8 @@ pub(super) fn find_constructors_present(
                             .copied()
                             .flatten();
                         items_found.const_copy_constructor = match const_volatile_copy {
-                            Some(ExplicitFound::UserDefined(visibility)) => {
-                                SpecialMemberFound::Explicit(visibility)
-                            }
-                            _ => SpecialMemberFound::NotPresent,
+                            Some(found) => found_if_user_defined(Some(&found)),
+                            None => SpecialMemberFound::NotPresent,
                         };
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
                         items_found.move_constructor = SpecialMemberFound::NotPresent;
@@ -1546,7 +1609,7 @@ pub(super) fn find_constructors_present(
             let reference_field = field_info
                 .iter()
                 .find(|field| {
-                    !field.has_default_initializer
+                    (!field.has_default_initializer || *specialization)
                         && matches!(
                             field.type_kind,
                             TypeKind::Reference
@@ -1643,9 +1706,9 @@ pub(super) fn find_constructors_present(
                             | ExplicitFound::Multiple
                             | ExplicitFound::Defaulted(_),
                         ) => SpecialMemberFound::NotPresent,
-                        Some(ExplicitFound::UserDefined(visibility)) => {
-                            SpecialMemberFound::Explicit(*visibility)
-                        }
+                        found @ Some(
+                            ExplicitFound::UserDefined(_) | ExplicitFound::InstantiatedOnUse(_),
+                        ) => found_if_user_defined(found),
                     }
                 };
                 let items_found = ItemsFound {
@@ -1695,6 +1758,7 @@ pub(super) fn find_constructors_present(
                         // tells us how visible it is.
                         Some(
                             ExplicitFound::UserDefined(visibility)
+                            | ExplicitFound::InstantiatedOnUse(visibility)
                             | ExplicitFound::Defaulted(visibility),
                         ) => SpecialMemberFound::Explicit(*visibility),
                     },
@@ -1855,7 +1919,7 @@ pub(super) fn find_constructors_present(
                         };
                         blocker.map_or_else(
                             || (found_as_declared(explicit), None),
-                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                            |blocker| (blocker.found(), Some(blocker)),
                         )
                     } else {
                         let found = default_constructor_template.map_or_else(
@@ -1866,6 +1930,16 @@ pub(super) fn find_constructors_present(
                     }
                 };
                 let (default_constructor, why_no_default_constructor) = default_constructor;
+                // C++ instantiates a default member initializer, as it does
+                // the body of a constructor template, only when it is used.
+                let default_constructor = if *specialization
+                    && default_constructor.callable_subclass()
+                    && (*unchecked_initializers || default_constructor_template.is_some())
+                {
+                    SpecialMemberFound::Unchecked
+                } else {
+                    default_constructor
+                };
 
                 // If no user-declared prospective destructor is provided for a class type (struct, class, or union), the compiler will always declare a destructor as an inline public member of its class.
                 //
@@ -2023,11 +2097,7 @@ pub(super) fn find_constructors_present(
                                     ),
                                 }
                             }
-                            Some(blocker) => (
-                                SpecialMemberFound::NotPresent,
-                                SpecialMemberFound::NotPresent,
-                                Some(blocker),
-                            ),
+                            Some(blocker) => (blocker.found(), blocker.found(), Some(blocker)),
                         }
                     } else {
                         (
@@ -2044,7 +2114,7 @@ pub(super) fn find_constructors_present(
                     && copy_slot_takes_volatile.contains(declarations)
                     && !own_object_templates.leave_a_const_lvalue_to_the_copy(declarations)
                 {
-                    SpecialMemberFound::NotPresent
+                    SpecialMemberFound::Unchecked
                 } else {
                     const_copy_constructor
                 };
@@ -2129,7 +2199,7 @@ pub(super) fn find_constructors_present(
                                 {
                                     (found, None)
                                 }
-                                _ => (SpecialMemberFound::NotPresent, Some(blocker)),
+                                _ => (blocker.found(), Some(blocker)),
                             },
                         )
                     } else {
@@ -2143,7 +2213,7 @@ pub(super) fn find_constructors_present(
                     && !own_object_templates
                         .leave_an_rvalue_to_the_copy(declarations, IfUnknown::NotPicked)
                 {
-                    SpecialMemberFound::NotPresent
+                    SpecialMemberFound::Unchecked
                 } else {
                     move_constructor
                 };
@@ -2700,7 +2770,9 @@ pub(super) fn discard_deleted_defaulted_members(
                     ),
                     _ => (None, None),
                 };
-                if let Some((SpecialMemberFound::NotPresent, why)) = found {
+                if let Some((SpecialMemberFound::NotPresent | SpecialMemberFound::Unchecked, why)) =
+                    found
+                {
                     // Beside an instantiation base the rules were never run,
                     // so nothing says C++ deleted it.
                     let err = match why {
@@ -2711,6 +2783,12 @@ pub(super) fn discard_deleted_defaulted_members(
                         }
                         Some(WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc { base }) => {
                             ConvertErrorFromCpp::DefaultedRejectedByMsvc(base.clone())
+                        }
+                        Some(WhyNoSpecialMember::DependencyUnchecked { dependency, member }) => {
+                            ConvertErrorFromCpp::DefaultedMayNotCompile {
+                                dependency: dependency.clone(),
+                                member: special_member_to_string(*member),
+                            }
                         }
                         _ => ConvertErrorFromCpp::DefaultedButDeleted,
                     };

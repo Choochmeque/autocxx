@@ -44,10 +44,13 @@ use crate::parse_callbacks::{
     TemplateMemberFunction,
 };
 use crate::types::{make_ident, QualifiedName};
-use crate::vendored_bindgen::callbacks::{InstantiationKind, MethodKind, SpecialMemberKind};
+use crate::vendored_bindgen::callbacks::{
+    InstantiationKind, MethodKind, SpecialMemberKind, UncheckedUse, Visibility,
+};
 
 use super::{
-    assignment_operator_kind, explicit_found, source_qualifiers, Declaration, ExplicitKind,
+    assignment_operator_kind, explicit_found, source_qualifiers, Declaration, ExplicitFound,
+    ExplicitKind,
 };
 
 /// Whether any template argument within `ty` is one of `names`.
@@ -101,6 +104,9 @@ pub(super) struct ClassEntry<'a> {
     pub(super) has_rvalue_reference_fields: bool,
     /// Whether this is a specialization rather than a class bindgen wrote.
     pub(super) specialization: bool,
+    /// Whether it leaves a member to a default member initializer which may
+    /// not compile for its template arguments.
+    pub(super) unchecked_initializers: bool,
     deps: Vec<QualifiedName>,
 }
 
@@ -413,6 +419,7 @@ pub(super) fn class_entries<'a>(
             num_generics: analysis.num_generics,
             has_rvalue_reference_fields: details.has_rvalue_reference_fields,
             specialization: false,
+            unchecked_initializers: false,
             deps,
         });
     }
@@ -494,7 +501,10 @@ fn specialization_entry<'a>(
     };
     let template = templates
         .get(&QualifiedName::from_type_path(path))
-        .filter(|template| !results.special_members_vary(&template.name.name))?;
+        .filter(|template| {
+            !results.special_members_vary(&template.name.name)
+                && !results.may_not_compile(&template.name.name, UncheckedUse::AnyObject)
+        })?;
     let arguments: Vec<&Type> = match &path.path.segments.last()?.arguments {
         PathArguments::AngleBracketed(arguments) => arguments
             .args
@@ -579,6 +589,8 @@ fn specialization_entry<'a>(
         num_generics: 0,
         has_rvalue_reference_fields,
         specialization: true,
+        unchecked_initializers: results
+            .may_not_compile(&template.name.name, UncheckedUse::DefaultMemberInitializer),
         deps,
     };
     Some((entry, arguments))
@@ -734,7 +746,13 @@ fn template_declaration(member: &TemplateMemberFunction) -> Option<Declaration> 
     };
     Some(Declaration {
         kind,
-        found: explicit_found(member.explicitness, member.visibility),
+        found: match explicit_found(member.explicitness, member.visibility) {
+            // One nobody outside may call is known not to be called.
+            ExplicitFound::UserDefined(
+                visibility @ (Visibility::Public | Visibility::Protected),
+            ) if kind != ExplicitKind::Destructor => ExplicitFound::InstantiatedOnUse(visibility),
+            found => found,
+        },
         is_deprecated: member.attributes.is_deprecated(),
         source,
         // Without a signature nothing says that it has none.
