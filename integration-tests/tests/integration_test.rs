@@ -58748,6 +58748,43 @@ fn test_enumerators_in_class_templates_of_each_kind() {
     );
 }
 
+/// A special member with hidden visibility the headers declare and do not
+/// define is one no generated code can call, as an inline one without a
+/// definition is: the class declaring it and a class holding it as a field
+/// get no copy. Windows has no visibility attribute.
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn test_hidden_special_member_without_definition_is_uncallable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct hv_S {
+            hv_S() {}
+            __attribute__((visibility(\"hidden\"))) hv_S(const hv_S&);
+            uint32_t keep() const { return 4; }
+        };
+        struct hv_T {
+            hv_S s;
+            uint32_t keep() const { return s.keep() + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_not_impl_any!(ffi::hv_S: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::hv_T: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            let s = ffi::hv_S::new().within_unique_ptr();
+            assert_eq!(s.keep(), 4);
+            let t = ffi::hv_T::new().within_unique_ptr();
+            assert_eq!(t.keep(), 5);
+        },
+        directives_from_lists(&["hv_S", "hv_T"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"
