@@ -47390,6 +47390,237 @@ fn test_generate_all() {
     );
 }
 
+/// Generates bindings for everything in the standard header `name`, and
+/// checks that a function beside it is bound. Most of what the header holds is
+/// refused with a note, which must never stop the rest.
+fn assert_generate_all_with_standard_header(name: &str) {
+    let hdr = format!(
+        "#include <cstdint>\n#include <{name}>\ninline uint32_t ga_beside() {{ return 5; }}\n"
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! { generate_all!() },
+        make_cpp17_adder(),
+        Some(make_checks_without_building(vec![make_rust_code_finder(
+            vec![quote! { fn ga_beside() -> u32 }],
+        )])),
+        None,
+    );
+}
+
+#[test]
+fn test_generate_all_with_standard_header_vector() {
+    assert_generate_all_with_standard_header("vector");
+}
+
+#[test]
+fn test_generate_all_with_standard_header_map() {
+    assert_generate_all_with_standard_header("map");
+}
+
+#[test]
+fn test_generate_all_with_standard_header_memory() {
+    assert_generate_all_with_standard_header("memory");
+}
+
+#[test]
+fn test_generate_all_with_standard_header_string() {
+    assert_generate_all_with_standard_header("string");
+}
+
+#[test]
+fn test_generate_all_with_standard_header_functional() {
+    assert_generate_all_with_standard_header("functional");
+}
+
+#[test]
+fn test_generate_all_with_standard_header_optional() {
+    assert_generate_all_with_standard_header("optional");
+}
+
+/// Generates bindings for everything in `declarations`, runs `rust` and calls a
+/// function beside them. The bindings pass `examined`.
+fn assert_binds_beside_double_underscore(
+    declarations: &str,
+    rust: TokenStream,
+    examined: Option<autocxx_integration_tests::CodeChecker>,
+) {
+    let hdr = format!(
+        "#include <cstdint>\n{declarations}\ninline uint32_t ga_beside() {{ return 5; }}\n"
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::ga_beside(), 5);
+            #rust
+        },
+        quote! { generate_all!() },
+        None,
+        examined,
+        None,
+    );
+}
+
+/// The functions in `declarations` have names cxx refuses. Each is in one of
+/// the modules `noted`, unless every function has a C++ wrapper: cxx sees none
+/// of the names then, and `calls` calls the functions.
+fn assert_double_underscore_noted(declarations: &str, noted: Vec<TokenStream>, calls: TokenStream) {
+    if wrappers_forced() {
+        assert_binds_beside_double_underscore(declarations, calls, None);
+    } else {
+        assert_binds_beside_double_underscore(
+            declarations,
+            TokenStream::new(),
+            Some(make_rust_code_finder(noted)),
+        );
+    }
+}
+
+/// The module `module` with one note, on `item`.
+fn module_with_double_underscore_note(module: &str, item: &str) -> TokenStream {
+    let module = quote::format_ident!("{module}");
+    let item = quote::format_ident!("{item}");
+    quote! {
+        pub mod #module {
+            #[doc = " autocxx bindings couldn't be generated: Names containing __ are reserved by C++ so not acceptable to cxx"]
+            pub struct #item;
+        }
+    }
+}
+
+/// A name with two underscores is reserved ([lex.name]/3) and cxx takes none.
+/// A function called one in a namespace is refused with a note, and the rest
+/// binds: for a name in one namespace, for one in two and for `__` itself. One
+/// called through a C++ wrapper binds.
+#[test]
+fn test_function_named_with_two_underscores_in_a_namespace_is_noted() {
+    assert_double_underscore_noted(
+        "namespace ga_ns { inline void __ga_nothing(void*) {} }",
+        vec![module_with_double_underscore_note("ga_ns", "__ga_nothing")],
+        quote! { unsafe { ffi::ga_ns::__ga_nothing(std::ptr::null_mut()) } },
+    );
+    assert_double_underscore_noted(
+        "namespace ga_a { inline int __ga_one() { return 1; } }
+         namespace ga_b { inline int __ga_one() { return 2; } }",
+        vec![
+            module_with_double_underscore_note("ga_a", "__ga_one"),
+            module_with_double_underscore_note("ga_b", "__ga_one"),
+        ],
+        quote! {
+            assert_eq!(ffi::ga_a::__ga_one(), autocxx::c_int(1));
+            assert_eq!(ffi::ga_b::__ga_one(), autocxx::c_int(2));
+        },
+    );
+    assert_double_underscore_noted(
+        "namespace ga_ns { inline int __() { return 1; } }",
+        vec![module_with_double_underscore_note("ga_ns", "__")],
+        quote! { assert_eq!(ffi::ga_ns::__(), autocxx::c_int(1)); },
+    );
+}
+
+/// bindgen gives a namespace `__` the module name it gives a namespace `_`.
+/// Only what is in the first is refused, with or without a C++ wrapper. The
+/// note on a wrapped function is under the wrapper's name.
+#[test]
+fn test_namespace_named_with_two_underscores_is_noted() {
+    assert_binds_beside_double_underscore(
+        "namespace __ { inline uint32_t ga_f() { return 1; } }",
+        TokenStream::new(),
+        Some(if wrappers_forced() {
+            make_string_finder(vec!["C++: `__::ga_f`, noted as `ga_f".to_string()])
+        } else {
+            make_rust_code_finder(vec![module_with_double_underscore_note("__", "ga_f")])
+        }),
+    );
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace _ { inline uint32_t ga_f() { return 1; } }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! { assert_eq!(ffi::__::ga_f(), 1); },
+        &["__::ga_f"],
+        &[],
+    );
+}
+
+/// A name C++ gives a function is not one bindgen made up, whatever it starts
+/// with.
+#[test]
+fn test_functions_named_like_a_bindgen_type_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ga_a { inline uint32_t _bindgen_ty_f() { return 1; } }
+        namespace ga_b { inline uint32_t _bindgen_ty_f() { return 2; } }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ga_a::_bindgen_ty_f(), 1);
+            assert_eq!(ffi::ga_b::_bindgen_ty_f(), 2);
+        },
+        &["ga_a::_bindgen_ty_f", "ga_b::_bindgen_ty_f"],
+        &[],
+    );
+}
+
+/// cxx never sees the C++ name of a function called through a C++ wrapper, as
+/// one returning `int` is, so two classes can each have a member whose name
+/// starts with two underscores.
+#[test]
+fn test_members_named_with_two_underscores_bind_through_a_wrapper() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ga_A {
+            int __ga_get() const { return 1; }
+            static int __ga_make() { return 3; }
+        };
+        struct ga_B {
+            int __ga_get() const { return 2; }
+            static int __ga_make() { return 4; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ga_A::new().within_unique_ptr().__ga_get(), autocxx::c_int(1));
+            assert_eq!(ffi::ga_B::new().within_unique_ptr().__ga_get(), autocxx::c_int(2));
+            assert_eq!(ffi::ga_A::__ga_make(), autocxx::c_int(3));
+            assert_eq!(ffi::ga_B::__ga_make(), autocxx::c_int(4));
+        },
+        &["ga_A", "ga_B"],
+        &[],
+    );
+}
+
+/// Overloads of a function C++ calls `_`, which bindgen spells `__`.
+#[test]
+fn test_overloads_named_underscore_in_a_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ga_ns {
+            inline uint32_t _() { return 1; }
+            inline uint32_t _(uint32_t x) { return x; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ga_ns::__(), 1);
+            assert_eq!(ffi::ga_ns::__1(6), 6);
+        },
+        &["ga_ns::_"],
+        &[],
+    );
+}
+
 #[test]
 fn test_std_thing() {
     let hdr = indoc! {"
