@@ -1,0 +1,75 @@
+Subject: Report a dependent base class as clang spells it
+
+`ParseCallbacks::denote_base_class` reports a base which is a
+specialization of a class template with the specialization's spelling.
+A base of a class template whose template arguments name a template
+parameter is no specialization yet, so nothing but the field bindgen
+writes for it says which base it is, and that field may lose part of
+what the arguments say:
+
+    template <class T> struct C1 { T t; };
+    template <class T> struct C2 : C1<T *> {};
+
+`C2`'s field for its base is written `C1<T>`.
+
+Add `BaseClassInfo::dependent_spelling`, clang's spelling of such a
+base, `C1<T *>`, so a consumer can tell whether the field it reads says
+the same.
+
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 5e7d99a..489fee3 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -2594,6 +2594,14 @@ pub struct BaseClassInfo<'a> {
+     /// Which specialization of which class template the base is, where it is
+     /// one: `struct Derived : Base<int>`. `None` for any other base.
+     pub instantiation: Option<BaseInstantiation<'a>>,
++
++    /// The base as clang spells it, where it is a class template named with
++    /// arguments which name a template parameter, as in a class template's
++    /// `template <class T> struct D : Base<T *>`: `Base<T *>`. Such a base is
++    /// no specialization until the arguments are known, so `instantiation` is
++    /// `None` for it, and the field bindgen writes for it may lose part of
++    /// what the arguments say. `None` for any other base.
++    pub dependent_spelling: Option<&'a str>,
+ }
+ 
+ /// A base class which is a specialization of a class template, reported
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 916e264..7973496 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -2163,6 +2163,7 @@ fn denote_base_class(
+                 visibility: base.visibility,
+                 field_name,
+                 instantiation,
++                dependent_spelling: base.dependent_spelling.as_deref(),
+             },
+         );
+     });
+diff --git a/ir/comp.rs b/ir/comp.rs
+index ef27b1f..f5a9730 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -2315,6 +2315,9 @@ pub(crate) struct Base {
+     /// The canonical type's spelling, if it is a class template
+     /// specialization.
+     pub(crate) spelling: Option<String>,
++    /// The type as clang spells it, where it is no specialization yet because
++    /// its template arguments name a template parameter: `B<T *>`.
++    pub(crate) dependent_spelling: Option<String>,
+ }
+ 
+ /// The qualified name of the class template `ty` is a specialization of,
+@@ -3608,6 +3611,9 @@ impl CompInfo {
+                         instantiation,
+                         spelling: instantiation
+                             .and_then(|_| specialization_spelling(&cur.cur_type())),
++                        dependent_spelling: (instantiation.is_none() &&
++                            cur.cur_type().num_template_args().is_some())
++                        .then(|| cur.cur_type().spelling()),
+                     });
+                 }
+                 CXCursor_Constructor | CXCursor_Destructor |
