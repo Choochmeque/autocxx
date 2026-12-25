@@ -303,6 +303,39 @@ fn test_using_declared_enumerator_of_an_exposed_enumeration() {
     run_test("", hdr, rs, &["ue_D"], &[]);
 }
 
+/// A using-declaration of a base's enumeration declares no new type
+/// ([namespace.udecl]/1): `ue_DU::UKind` is `ue_BU::UKind`. Two bases declare
+/// a `UKind`, so the name is ambiguous in `ue_DU` without the
+/// using-declaration ([class.member.lookup]) and it is what picks
+/// `ue_BU`'s. Where both are public both spellings are one Rust type: a
+/// value of one passes where the other is taken.
+#[test]
+fn test_enumeration_named_through_a_using_declaration_is_the_bases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ue_BU { public: enum UKind : uint32_t { UA = 7u, UB = 8u }; };
+        class ue_CU { public: enum UKind : uint32_t { UC = 9u }; };
+        class ue_DU : public ue_BU, public ue_CU { public: using ue_BU::UKind; };
+        inline ue_BU::UKind ue_fb() { return ue_BU::UA; }
+        inline ue_DU::UKind ue_fd() { return ue_DU::UB; }
+        inline uint32_t ue_take_b(ue_BU::UKind k) { return k; }
+        inline uint32_t ue_take_d(ue_DU::UKind k) { return k; }
+    "};
+    let rs = quote! {
+        let b: ffi::ue_BU_UKind = ffi::ue_fd();
+        assert!(b == ffi::ue_BU_UKind::UB);
+        assert_eq!(ffi::ue_take_b(ffi::ue_fd()), 8);
+        assert_eq!(ffi::ue_take_d(ffi::ue_fb()), 7);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["ue_fb", "ue_fd", "ue_take_b", "ue_take_d"],
+        &[],
+    );
+}
+
 /// `using enum` finds what C++ finds: a member of a class derived from
 /// another base's class hides that base's, a using-directive's namespace is
 /// searched in the nearest namespace enclosing both, an unnamed namespace's
