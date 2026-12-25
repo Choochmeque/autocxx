@@ -1,0 +1,203 @@
+Subject: Report class templates whose special members vary by argument
+
+An implicit instantiation of a class template need not have the special
+members the template declares. One of them may be specialized alone, and a
+`requires` clause may leave one out for some arguments:
+
+    template <class T> struct A { A(); A(const A&) requires (sizeof(T) == 1); };
+    template <> A<int>::A() = delete;
+
+`denote_class_template_specialized` is about a class which is specialized as a
+whole, so it says nothing here. Add
+`ParseCallbacks::denote_class_template_special_members_vary`, called for a class
+template the translation unit does either to. A consumer reading the template's
+members as an instantiation's can then leave these out.
+
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 1897d44..9a024fc 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -564,6 +564,19 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// namespace scope.
+     fn denote_class_template_specialized(&self, _template: DiscoveredItemId) {}
+ 
++    /// Report that the implicit instantiations of the class template
++    /// `template` may differ in the special members they have: the program
++    /// specializes a constructor, the destructor or an `operator=` alone, as
++    /// `template <> A<int>::A() = delete;` does, or the template declares one
++    /// with a `requires` clause.
++    ///
++    /// Called where [`Self::denote_class_template_specialized`] is.
++    fn denote_class_template_special_members_vary(
++        &self,
++        _template: DiscoveredItemId,
++    ) {
++    }
++
+     /// Report one member function of a class template, which bindgen
+     /// generates nothing at all for.
+     ///
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 078a197..60d5c67 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -10570,11 +10570,18 @@ pub(crate) mod utils {
+         comp: &CompInfo,
+     ) {
+         let parent = DiscoveredItemId::new(item.id().as_usize());
+-        if ctx.is_specialized_class_template(item.id()) {
++        let (specialized, varying) =
++            ctx.class_template_specializations(item.id());
++        if specialized {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_class_template_specialized(parent);
+             });
+         }
++        if varying {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_class_template_special_members_vary(parent);
++            });
++        }
+         // The class's own name in a member's signature is rendered as a
+         // marker, and stays one for every member reported below.
+         ctx.set_reporting_members_of(Some(item.id()));
+diff --git a/ir/context.rs b/ir/context.rs
+index ce743cb..28aedf0 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -487,6 +487,10 @@ pub(crate) struct BindgenContext {
+     /// instantiation of.
+     specialized_class_templates: HashSet<String>,
+ 
++    /// The USRs of the class templates whose implicit instantiations may
++    /// differ in which special members they have.
++    varying_class_templates: HashSet<String>,
++
+     /// The USRs of the comparison operators declared as friends in the class
+     /// their first operand is.
+     operand_class_friend_comparisons: HashSet<String>,
+@@ -780,6 +784,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             comparison_declarations: Default::default(),
+             namespace_scope_comparisons: Default::default(),
+             specialized_class_templates: Default::default(),
++            varying_class_templates: Default::default(),
+             operand_class_friend_comparisons: Default::default(),
+             comparison_class_bases: Default::default(),
+             overloaded_operator_declarations: Default::default(),
+@@ -4256,50 +4261,78 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             .get(usr)
+             .map_or(&[], Vec::as_slice)
+     }
+-    /// Record `cursor` where it declares a specialization of a class template
+-    /// which is not the primary template's: a partial specialization, an
+-    /// explicit specialization, or an explicit instantiation, which libclang
+-    /// does not tell apart from one. clang's own implicit instantiations are
+-    /// no declarations the program writes, so none reaches here.
++    /// Record what `cursor` says of the specializations of a class template.
++    ///
++    /// It may declare one: a partial specialization, an explicit
++    /// specialization, or an explicit instantiation, which libclang does not
++    /// tell apart from one. clang's own implicit instantiations are no
++    /// declarations the program writes, so none reaches here.
++    ///
++    /// Or it may show that the implicit instantiations differ: it specializes
++    /// a constructor, a destructor or an `operator=` alone, as
++    /// `template <> A<int>::A() = delete;` does, or it is a template on such a
++    /// member of which a `requires` clause leaves it out for some arguments.
+     pub(crate) fn note_class_template_specialization(&mut self, cursor: &Cursor) {
+         use clang_sys::*;
+         if !self.options().report_template_member_functions {
+             return;
+         }
+-        if !matches!(
+-            cursor.kind(),
++        let is_special_member = |cursor: &Cursor| match cursor.kind() {
++            CXCursor_Constructor | CXCursor_Destructor => true,
++            CXCursor_CXXMethod => cursor.spelling() == "operator=",
++            _ => false,
++        };
++        let primary_template = |specialization: Cursor| {
++            let mut template = specialization.specialized();
++            while let Some(partial) = template
++                .filter(|t| t.kind() == CXCursor_ClassTemplatePartialSpecialization)
++            {
++                template = partial.specialized();
++            }
++            template
++                .filter(|t| t.kind() == CXCursor_ClassTemplate)
++                .and_then(|t| t.canonical().usr())
++        };
++        match cursor.kind() {
+             CXCursor_ClassTemplatePartialSpecialization |
+-                CXCursor_StructDecl |
+-                CXCursor_ClassDecl |
+-                CXCursor_UnionDecl
+-        ) {
+-            return;
+-        }
+-        let mut template = cursor.specialized();
+-        while let Some(partial) = template
+-            .filter(|t| t.kind() == CXCursor_ClassTemplatePartialSpecialization)
+-        {
+-            template = partial.specialized();
+-        }
+-        if let Some(usr) = template
+-            .filter(|t| t.kind() == CXCursor_ClassTemplate)
+-            .and_then(|t| t.canonical().usr())
+-        {
+-            self.specialized_class_templates.insert(usr);
+-        }
+-    }
+-
+-    /// Whether the class template `id` has a specialization recorded by
+-    /// [`Self::note_class_template_specialization`].
+-    pub(crate) fn is_specialized_class_template(&self, id: ItemId) -> bool {
+-        self.specialized_class_templates.iter().any(|usr| {
+-            self.types
+-                .get(&TypeKey::Usr(usr.clone()))
+-                .is_some_and(|ty| ItemId::from(*ty) == id)
+-        })
++            CXCursor_StructDecl |
++            CXCursor_ClassDecl |
++            CXCursor_UnionDecl => self
++                .specialized_class_templates
++                .extend(primary_template(*cursor)),
++            CXCursor_ClassTemplate
++                if cursor.collect_children().iter().any(|member| {
++                    is_special_member(member) && member.has_requires_clause()
++                }) =>
++            {
++                self.varying_class_templates.extend(cursor.canonical().usr());
++            }
++            // The parent of one defined outside its class template is the
++            // template itself, which is no specialization.
++            _ if is_special_member(cursor) => self
++                .varying_class_templates
++                .extend(primary_template(cursor.semantic_parent())),
++            _ => (),
++        }
++    }
++
++    /// Whether the class template `id` has a specialization of its own, and
++    /// whether its implicit instantiations may differ in their special
++    /// members: see [`Self::note_class_template_specialization`].
++    pub(crate) fn class_template_specializations(&self, id: ItemId) -> (bool, bool) {
++        let names_it = |usrs: &HashSet<String>| {
++            usrs.iter().any(|usr| {
++                self.types
++                    .get(&TypeKey::Usr(usr.clone()))
++                    .is_some_and(|ty| ItemId::from(*ty) == id)
++            })
++        };
++        (
++            names_it(&self.specialized_class_templates),
++            names_it(&self.varying_class_templates),
++        )
+     }
+ 
+-
+     /// Record the overloaded operator `cursor` declares, a member or a
+     /// non-member one of whose first two parameters is a class or an
+     /// enumeration, for
