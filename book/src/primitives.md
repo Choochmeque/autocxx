@@ -10,6 +10,10 @@ There are a few additional integer types, such as [`c_int`](https://docs.rs/auto
 which are not yet upstreamed to `cxx`. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.
 
+The fixed-width typedefs `int8_t` to `int64_t` and `uint8_t` to `uint64_t` bind as Rust's
+own integers of that width: `int32_t` is `i32` and `uint64_t` is `u64`. The names `<cstdint>`
+puts in `std` are the same typedefs, so `std::int32_t` is `i32` too.
+
 ```rust,ignore,autocxx
 autocxx_integration_tests::doctest(
 "",
