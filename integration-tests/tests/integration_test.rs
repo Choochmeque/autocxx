@@ -62010,6 +62010,47 @@ fn assert_va_list_using_declaration_refused(triple: &str) {
     );
 }
 
+/// A Doxygen comment written after a member documents it, without the `<`
+/// of its marker: `///<`, `//!<`, `/**<` and `/*!<`. A `<` opening a later
+/// line of a block comment is text.
+#[test]
+fn test_trailing_member_comments_lose_their_marker() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct tdc_P {
+            uint32_t x; ///< The x.
+            uint32_t y; //!< The y.
+            uint32_t z; /**< The z. */
+            uint32_t w; /*!< The w. */
+            /**
+             <b>bold</b> v.
+             */
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::tdc_P { x: 1, y: 2, z: 3, w: 4, v: 5 };
+            assert_eq!(p.x + p.y + p.z + p.w + p.v, 15);
+        },
+        directives_from_lists(&[], &["tdc_P"], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                ["The x.", "The y.", "The z.", "The w."]
+                    .iter()
+                    .map(|text| format!("doc = \" {text}\""))
+                    .collect(),
+            ),
+            make_string_finder(vec!["doc = \"<b>bold</b> v.\"".to_string()]),
+            make_string_absence_finder(vec!["< The".to_string()]),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_badly_named_alloc() {
     let hdr = indoc! {"
