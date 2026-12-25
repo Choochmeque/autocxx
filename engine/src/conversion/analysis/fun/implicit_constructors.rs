@@ -543,6 +543,15 @@ fn rust_str_member(field: &FieldInfo) -> Option<QualifiedName> {
         .then_some(name)
 }
 
+/// Whether `field` holds an object by value, or an array of them, rather than
+/// a pointer or a C++ reference.
+fn holds_a_value(field: &FieldInfo) -> bool {
+    matches!(
+        field.type_kind,
+        TypeKind::Regular | TypeKind::SubclassHolder(_)
+    ) || rust_str_member(field).is_some()
+}
+
 /// What a member of a [`is_never_copied_or_moved`] template has. Its
 /// destructor is not claimed trivial, which only costs a destructor call.
 fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
@@ -1302,10 +1311,7 @@ pub(super) fn find_constructors_present(
                     }
                 } else if field_info.has_default_initializer {
                     DefaultInitialization::GivesValue
-                } else if (matches!(
-                    field_info.type_kind,
-                    TypeKind::Regular | TypeKind::SubclassHolder(_)
-                ) || rust_str_member(field_info).is_some())
+                } else if holds_a_value(field_info)
                     && !field_info.holds_std_array
                     && !field_info.holds_blob
                     && !never_copied_or_moved(field_info)
@@ -1654,10 +1660,7 @@ pub(super) fn find_constructors_present(
                     // member is answered by this one, an `M(const M&&)` being no
                     // more able to bind a `volatile` xvalue than `M(const M&)`.
                     let volatile_member_of_class_type = field_info.is_volatile
-                        && matches!(
-                            field_info.type_kind,
-                            TypeKind::Regular | TypeKind::SubclassHolder(_)
-                        )
+                        && holds_a_value(field_info)
                         && (field_info.holds_std_array
                             || !ty.as_ref().is_some_and(|ty| {
                                 enums.contains(ty) || known_types().copyable_from_volatile(ty)
