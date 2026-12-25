@@ -505,6 +505,16 @@ pub fn validate_ident_ok_for_cxx(id: &str) -> Result<(), InvalidIdentError> {
     validate_cpp_spelling_ok_for_cxx(id)
 }
 
+/// All that cxx asks of the C++ name of a function. None of the names bindgen
+/// makes up, which [`validate_cpp_spelling_ok_for_cxx`] looks for, is one.
+pub fn refuse_double_underscore(cpp_name: &str) -> Result<(), InvalidIdentError> {
+    if cpp_name.contains("__") {
+        Err(InvalidIdentError::TooManyUnderscores)
+    } else {
+        Ok(())
+    }
+}
+
 /// What [`validate_ident_ok_for_cxx`] asks of a name as C++ spells it,
 /// leaving out whether Rust can write it: for a name which reaches cxx only
 /// as C++, such as a namespace in a `namespace` attribute, while Rust uses
@@ -614,8 +624,9 @@ pub fn strip_bindgen_original_suffix_from_ident(effective_fun_name: &syn::Ident)
 #[cfg(test)]
 mod tests {
     use crate::types::{
-        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix,
-        validate_cpp_spelling_ok_for_cxx, validate_ident_ok_for_cxx, Namespace, NamespaceSpellings,
+        dedup_name_stem, is_std_function, is_va_list, refuse_double_underscore,
+        strip_bindgen_original_suffix, validate_cpp_spelling_ok_for_cxx, validate_ident_ok_for_cxx,
+        Namespace, NamespaceSpellings,
     };
 
     use super::QualifiedName;
@@ -628,6 +639,8 @@ mod tests {
         assert!(validate_cpp_spelling_ok_for_cxx("type").is_ok());
         assert!(validate_cpp_spelling_ok_for_cxx("a__b").is_err());
         assert!(validate_cpp_spelling_ok_for_cxx("_bindgen_ty_1").is_err());
+        assert!(refuse_double_underscore("_bindgen_ty_f").is_ok());
+        assert!(refuse_double_underscore("__").is_err());
         assert!(validate_ident_ok_for_cxx("__").is_err());
         assert!(validate_ident_ok_for_cxx("type_").is_ok());
     }
