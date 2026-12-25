@@ -1,0 +1,792 @@
+Subject: Evaluate a macro's integer expression with its C++ types
+
+cexpr evaluates every integer as an `i64`, so a value above `i64::MAX`
+wraps: `(1ULL << 63)` was a negative `i64`, `(~0ULL / 2)` was 0 and `~0U`
+was -1. Only the engine's reading of a macro which is one literal knew that
+such a value is a `u64`.
+
+Numbers are now evaluated here. An integer literal has its type
+([lex.icon]), the usual arithmetic conversions apply ([expr.arith.conv])
+and a macro passes its type on to those naming it. A value only a `u64`
+holds is bound as one; any other is typed by its value as before. Digit
+separators are read. An integer divided by zero, which cexpr panicked on,
+gives no constant. Nor does `%` on a floating-point operand ([expr.mul]/2).
+cexpr still reads each literal, and evaluates character and string macros.
+
+diff --git a/ir/context.rs b/ir/context.rs
+index 348699d..d7e900c 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -29,6 +29,7 @@ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{
+     names_no_class_through_alias_template, FloatKind, Type, TypeKind,
+ };
++use super::var::{MacroValue, MacroValues};
+ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
+     CppAttribute,
+@@ -408,9 +409,7 @@ pub(crate) struct BindgenContext {
+     /// A map with all the already parsed macro names. This is done to avoid
+     /// hard errors while parsing duplicated macros, as well to allow macro
+     /// expression parsing.
+-    ///
+-    /// This needs to be an `std::HashMap` because the `cexpr` API requires it.
+-    parsed_macros: StdHashMap<Vec<u8>, cexpr::expr::EvalResult>,
++    parsed_macros: MacroValues,
+ 
+     /// A map with all include locations.
+     ///
+@@ -3487,22 +3486,22 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+     }
+ 
+     /// Get the currently parsed macros.
+-    pub(crate) fn parsed_macros(
+-        &self,
+-    ) -> &StdHashMap<Vec<u8>, cexpr::expr::EvalResult> {
++    pub(crate) fn parsed_macros(&self) -> &MacroValues {
+         debug_assert!(!self.in_codegen_phase());
+         &self.parsed_macros
+     }
+ 
+     /// Mark the macro named `macro_name` as parsed.
+-    pub(crate) fn note_parsed_macro(
+-        &mut self,
+-        id: Vec<u8>,
+-        value: cexpr::expr::EvalResult,
+-    ) {
++    pub(crate) fn note_parsed_macro(&mut self, id: Vec<u8>, value: MacroValue) {
+         self.parsed_macros.insert(id, value);
+     }
+ 
++    /// Whether the target's `long` is 64 bits wide.
++    pub(crate) fn long_is_64_bits(&self) -> bool {
++        self.target_info.pointer_width == 64 &&
++            !self.target_info.triple.contains("windows")
++    }
++
+     /// Are we in the codegen phase?
+     pub(crate) fn in_codegen_phase(&self) -> bool {
+         self.in_codegen
+diff --git a/ir/var.rs b/ir/var.rs
+index c41c67f..e79960e 100644
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -12,6 +12,10 @@ use crate::clang;
+ use crate::clang::ClangToken;
+ use crate::parse::{ClangSubItemParser, ParseError, ParseResult};
+ 
++use cexpr::expr::EvalResult;
++use cexpr::token::{Kind as TokenKind, Token};
++
++use std::collections::HashMap;
+ use std::io;
+ use std::num::Wrapping;
+ 
+@@ -244,7 +248,6 @@ impl ClangSubItemParser for Var {
+         cursor: clang::Cursor,
+         ctx: &mut BindgenContext,
+     ) -> Result<ParseResult<Self>, ParseError> {
+-        use cexpr::expr::EvalResult;
+         use cexpr::literal::CChar;
+         use clang_sys::*;
+         match cursor.kind() {
+@@ -278,6 +281,8 @@ impl ClangSubItemParser for Var {
+                 // not an integer, otherwise we might loose other kind of
+                 // derived macros.
+                 ctx.note_parsed_macro(id.clone(), value.clone());
++                let is_beyond_i64 = value.is_beyond_i64();
++                let value = EvalResult::from(value);
+ 
+                 if previously_defined {
+                     let name = String::from_utf8(id).unwrap();
+@@ -322,7 +327,11 @@ impl ClangSubItemParser for Var {
+                             .options()
+                             .last_callback(|c| c.int_macro(&name, value))
+                             .unwrap_or_else(|| {
+-                                default_macro_constant_type(ctx, value)
++                                if is_beyond_i64 {
++                                    IntKind::U64
++                                } else {
++                                    default_macro_constant_type(ctx, value)
++                                }
+                             });
+ 
+                         (TypeKind::Int(kind), VarType::Int(value))
+@@ -468,7 +477,7 @@ impl ClangSubItemParser for Var {
+ fn parse_macro_clang_fallback(
+     ctx: &mut BindgenContext,
+     cursor: &clang::Cursor,
+-) -> Option<(Vec<u8>, cexpr::expr::EvalResult)> {
++) -> Option<MacroValue> {
+     if !ctx.options().clang_macro_fallback {
+         return None;
+     }
+@@ -492,33 +501,466 @@ fn parse_macro_clang_fallback(
+     // Should  be ParenExpr
+     let paren = paren_exprs.first()?;
+ 
+-    Some((
+-        cursor.spelling().into_bytes(),
+-        cexpr::expr::EvalResult::Int(Wrapping(paren.evaluate()?.as_int()?)),
+-    ))
++    let value = paren.evaluate()?.as_int()?;
++    Some(MacroValue::Number(Number::Integer(Integer::new(
++        value as u64,
++        IntegerType::Signed64,
++    ))))
+ }
+ 
+ /// Try and parse a macro using all the macros parsed until now.
+ fn parse_macro(
+     ctx: &mut BindgenContext,
+     cursor: &clang::Cursor,
+-) -> Option<(Vec<u8>, cexpr::expr::EvalResult)> {
+-    use cexpr::expr;
+-
++) -> Option<(Vec<u8>, MacroValue)> {
+     let mut cexpr_tokens = cursor.cexpr_tokens();
+ 
+     for callbacks in &ctx.options().parse_callbacks {
+         callbacks.modify_macro(&cursor.spelling(), &mut cexpr_tokens);
+     }
+ 
+-    let parser = expr::IdentifierParser::new(ctx.parsed_macros());
++    let value = evaluate_macro(
++        &cexpr_tokens,
++        ctx.parsed_macros(),
++        ctx.long_is_64_bits(),
++    )
++    .or_else(|| parse_macro_clang_fallback(ctx, cursor))?;
++    Some((cursor.spelling().into_bytes(), value))
++}
++
++/// What a macro evaluates to.
++#[derive(Debug, Clone, PartialEq)]
++pub(crate) enum MacroValue {
++    Number(Number),
++    /// A character or a string.
++    Text(EvalResult),
++}
++
++impl MacroValue {
++    /// Whether this is an integer which only a `u64` holds.
++    fn is_beyond_i64(&self) -> bool {
++        matches!(
++            self,
++            Self::Number(Number::Integer(integer)) if integer.is_beyond_i64()
++        )
++    }
++}
++
++impl From<MacroValue> for EvalResult {
++    /// The value as `cexpr` has it, an integer's 64 bits read as signed.
++    fn from(value: MacroValue) -> Self {
++        match value {
++            MacroValue::Number(Number::Integer(integer)) => {
++                Self::Int(Wrapping(integer.signed()))
++            }
++            MacroValue::Number(Number::Float(value)) => Self::Float(value),
++            MacroValue::Text(value) => value,
++        }
++    }
++}
++
++/// The values of macros, by name.
++#[derive(Debug, Default)]
++pub(crate) struct MacroValues {
++    numbers: HashMap<Vec<u8>, Number>,
++    /// Those of characters and strings, as `cexpr` looks them up.
++    text: HashMap<Vec<u8>, EvalResult>,
++}
++
++impl MacroValues {
++    pub(crate) fn contains_key(&self, name: &[u8]) -> bool {
++        self.numbers.contains_key(name) || self.text.contains_key(name)
++    }
++
++    /// Give `name` the value `value` in place of any it had.
++    pub(crate) fn insert(&mut self, name: Vec<u8>, value: MacroValue) {
++        match value {
++            MacroValue::Number(number) => {
++                self.text.remove(&name);
++                self.numbers.insert(name, number);
++            }
++            MacroValue::Text(text) => {
++                self.numbers.remove(&name);
++                self.text.insert(name, text);
++            }
++        }
++    }
++}
++
++/// Evaluate a macro's definition `tokens`, its name and its replacement list,
++/// given the macros evaluated before.
++///
++/// `cexpr` reads characters and strings. It has every integer as an `i64` and
++/// panics where one is divided by zero, so numbers are evaluated here.
++fn evaluate_macro(
++    tokens: &[Token],
++    values: &MacroValues,
++    long_is_64_bits: bool,
++) -> Option<MacroValue> {
++    let (name, replacement) = tokens.split_first()?;
++    if name.kind != TokenKind::Identifier {
++        return None;
++    }
++    let first_operand = replacement.iter().find(|token| &*token.raw != b"(")?;
++    let is_text = match first_operand.kind {
++        TokenKind::Literal => !is_numeric_literal(&first_operand.raw),
++        TokenKind::Identifier => values.text.contains_key(&*first_operand.raw),
++        _ => false,
++    };
++    if is_text {
++        let (_, (_, text)) = cexpr::expr::IdentifierParser::new(&values.text)
++            .macro_definition(tokens)
++            .ok()?;
++        return Some(MacroValue::Text(text));
++    }
++    evaluate_number(replacement, &values.numbers, long_is_64_bits)
++        .map(MacroValue::Number)
++}
++
++/// Whether the literal `spelling` is a number, not a character or a string.
++fn is_numeric_literal(spelling: &[u8]) -> bool {
++    matches!(spelling.first(), Some(b'0'..=b'9' | b'.'))
++}
++
++/// A number a macro stands for.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) enum Number {
++    Integer(Integer),
++    Float(f64),
++}
++
++impl Number {
++    /// The number the literal `spelling` is.
++    fn from_literal(spelling: &[u8], long_is_64_bits: bool) -> Option<Self> {
++        if !is_numeric_literal(spelling) {
++            return None;
++        }
++        let digits: Vec<u8> =
++            spelling.iter().copied().filter(|c| *c != b'\'').collect();
++        match cexpr::literal::parse(&digits).ok()?.1 {
++            EvalResult::Int(Wrapping(value)) => {
++                let bits = value as u64;
++                let ty =
++                    IntegerType::of_literal(&digits, bits, long_is_64_bits);
++                Some(Self::Integer(Integer::new(bits, ty)))
++            }
++            EvalResult::Float(value) => Some(Self::Float(value)),
++            _ => None,
++        }
++    }
++
++    fn as_float(self) -> f64 {
++        match self {
++            Self::Integer(integer) if integer.is_unsigned() => {
++                integer.bits as f64
++            }
++            Self::Integer(integer) => integer.signed() as f64,
++            Self::Float(value) => value,
++        }
++    }
++
++    /// `self operator other`, or `None` where C++ has no such operation or no
++    /// value for it.
++    fn apply(self, operator: BinaryOperator, other: Self) -> Option<Self> {
++        if let (Self::Integer(left), Self::Integer(right)) = (self, other) {
++            return left.apply(operator, right).map(Self::Integer);
++        }
++        let (left, right) = (self.as_float(), other.as_float());
++        Some(Self::Float(match operator {
++            BinaryOperator::Add => left + right,
++            BinaryOperator::Subtract => left - right,
++            BinaryOperator::Multiply => left * right,
++            BinaryOperator::Divide => left / right,
++            _ => return None,
++        }))
++    }
++}
++
++/// The integer types an expression of literals has, in the order the usual
++/// arithmetic conversions prefer them ([expr.arith.conv]): of two operands'
++/// types the later is the result's.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++enum IntegerType {
++    /// `int`, or `long` where that is no wider.
++    Signed32,
++    /// `unsigned int`, or `unsigned long` where that is no wider.
++    Unsigned32,
++    /// `long` or `long long`.
++    Signed64,
++    /// `unsigned long` or `unsigned long long`.
++    Unsigned64,
++}
++
++impl IntegerType {
++    /// The type of the integer literal spelled `digits`, whose value is
++    /// `bits`: that of its suffix, base and value ([lex.icon]).
++    fn of_literal(digits: &[u8], bits: u64, long_is_64_bits: bool) -> Self {
++        let suffix = || {
++            digits
++                .iter()
++                .rev()
++                .map(u8::to_ascii_lowercase)
++                .take_while(|c| matches!(c, b'u' | b'l'))
++        };
++        let is_unsigned = suffix().any(|c| c == b'u');
++        let longs = suffix().filter(|c| *c == b'l').count();
++        let is_wide = longs > 1 ||
++            (longs == 1 && long_is_64_bits) ||
++            bits > u64::from(u32::MAX);
++        let is_decimal = digits.first() != Some(&b'0');
++
++        if is_wide {
++            // A decimal one above `i64::MAX` without a `u` is ill-formed;
++            // compilers warn and take it as unsigned.
++            if is_unsigned || bits > i64::MAX as u64 {
++                Self::Unsigned64
++            } else {
++                Self::Signed64
++            }
++        } else if is_unsigned {
++            Self::Unsigned32
++        } else if bits <= i32::MAX as u64 {
++            Self::Signed32
++        } else if is_decimal {
++            Self::Signed64
++        } else {
++            Self::Unsigned32
++        }
++    }
++}
++
++/// An integer and its type.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct Integer {
++    /// The value modulo 2^64. A `Signed32` whose arithmetic overflowed, which
++    /// C++ has no value for, is not wrapped to 32 bits.
++    bits: u64,
++    ty: IntegerType,
++}
++
++impl Integer {
++    /// `bits` converted to `ty`.
++    fn new(bits: u64, ty: IntegerType) -> Self {
++        let bits = if ty == IntegerType::Unsigned32 {
++            bits & u64::from(u32::MAX)
++        } else {
++            bits
++        };
++        Self { bits, ty }
++    }
++
++    /// The value with its 64 bits read as signed.
++    fn signed(self) -> i64 {
++        self.bits as i64
++    }
++
++    fn is_unsigned(self) -> bool {
++        matches!(self.ty, IntegerType::Unsigned32 | IntegerType::Unsigned64)
++    }
++
++    /// Whether only a `u64` holds the value.
++    fn is_beyond_i64(self) -> bool {
++        self.is_unsigned() && self.signed() < 0
++    }
++
++    /// `self operator other`, or `None` for a division by zero.
++    fn apply(self, operator: BinaryOperator, other: Self) -> Option<Self> {
++        // The usual arithmetic conversions, which a shift does not do.
++        let ty = self.ty.max(other.ty);
++        let left = Self::new(self.bits, ty);
++        let right = Self::new(other.bits, ty);
++        let bits = match operator {
++            BinaryOperator::Or => left.bits | right.bits,
++            BinaryOperator::Xor => left.bits ^ right.bits,
++            BinaryOperator::And => left.bits & right.bits,
++            BinaryOperator::Add => left.bits.wrapping_add(right.bits),
++            BinaryOperator::Subtract => left.bits.wrapping_sub(right.bits),
++            BinaryOperator::Multiply => left.bits.wrapping_mul(right.bits),
++            BinaryOperator::Divide | BinaryOperator::Remainder
++                if right.bits == 0 =>
++            {
++                return None;
++            }
++            BinaryOperator::Divide if left.is_unsigned() => {
++                left.bits / right.bits
++            }
++            BinaryOperator::Divide => {
++                left.signed().wrapping_div(right.signed()) as u64
++            }
++            BinaryOperator::Remainder if left.is_unsigned() => {
++                left.bits % right.bits
++            }
++            BinaryOperator::Remainder => {
++                left.signed().wrapping_rem(right.signed()) as u64
++            }
++            BinaryOperator::ShiftLeft => {
++                let count = other.bits as u32;
++                let bits = self.bits.wrapping_shl(count);
++                // The bits shifted out of the type are lost ([expr.shift]).
++                // C++ has no value for a shift by its width or more, which
++                // keeps them all.
++                return Some(match (self.ty, i32::try_from(self.signed())) {
++                    (IntegerType::Signed32, Ok(_)) if count < 32 => {
++                        Self::new(i64::from(bits as i32) as u64, self.ty)
++                    }
++                    (IntegerType::Unsigned32, _) if count >= 32 => {
++                        Self::new(bits, IntegerType::Unsigned64)
++                    }
++                    _ => Self::new(bits, self.ty),
++                });
++            }
++            BinaryOperator::ShiftRight => {
++                let count = other.bits as u32;
++                let bits = if self.is_unsigned() {
++                    self.bits.wrapping_shr(count)
++                } else {
++                    self.signed().wrapping_shr(count) as u64
++                };
++                return Some(Self::new(bits, self.ty));
++            }
++        };
++        Some(Self::new(bits, ty))
++    }
++}
++
++/// The binary operators an integer expression is read with.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum BinaryOperator {
++    Or,
++    Xor,
++    And,
++    ShiftLeft,
++    ShiftRight,
++    Add,
++    Subtract,
++    Multiply,
++    Divide,
++    Remainder,
++}
++
++impl BinaryOperator {
++    /// The operator `token` is, with how tightly it binds.
++    fn from_token(token: &Token) -> Option<(Self, u8)> {
++        if token.kind != TokenKind::Punctuation {
++            return None;
++        }
++        Some(match &*token.raw {
++            b"|" => (Self::Or, 1),
++            b"^" => (Self::Xor, 2),
++            b"&" => (Self::And, 3),
++            b"<<" => (Self::ShiftLeft, 4),
++            b">>" => (Self::ShiftRight, 4),
++            b"+" => (Self::Add, 5),
++            b"-" => (Self::Subtract, 5),
++            b"*" => (Self::Multiply, 6),
++            b"/" => (Self::Divide, 6),
++            b"%" => (Self::Remainder, 6),
++            _ => return None,
++        })
++    }
++}
++
++/// What waits for the operand after it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Pending {
++    /// An opening parenthesis.
++    Group,
++    Negate,
++    Complement,
++    /// A binary operator, with how tightly it binds.
++    Binary(BinaryOperator, u8),
++}
+ 
+-    match parser.macro_definition(&cexpr_tokens) {
+-        Ok((_, (id, val))) => Some((id.into(), val)),
+-        _ => parse_macro_clang_fallback(ctx, cursor),
++impl Pending {
++    /// Apply an operator to the last of `values`, which it leaves its result
++    /// in. `None` where there is no result.
++    fn apply(self, values: &mut Vec<Number>) -> Option<()> {
++        let operand = values.pop()?;
++        let result = match (self, operand) {
++            (Self::Binary(operator, _), right) => {
++                values.pop()?.apply(operator, right)?
++            }
++            (Self::Negate, Number::Integer(Integer { bits, ty })) => {
++                Number::Integer(Integer::new(bits.wrapping_neg(), ty))
++            }
++            (Self::Negate, Number::Float(value)) => Number::Float(-value),
++            (Self::Complement, Number::Integer(Integer { bits, ty })) => {
++                Number::Integer(Integer::new(!bits, ty))
++            }
++            (Self::Complement, Number::Float(_)) | (Self::Group, _) => {
++                return None;
++            }
++        };
++        values.push(result);
++        Some(())
+     }
+ }
+ 
++/// Evaluate an expression of numeric literals and of the macros `numbers`.
++///
++/// No recursion: a replacement list may nest as deep as it is long.
++fn evaluate_number(
++    tokens: &[Token],
++    numbers: &HashMap<Vec<u8>, Number>,
++    long_is_64_bits: bool,
++) -> Option<Number> {
++    let mut values = Vec::new();
++    let mut pending = Vec::new();
++    let mut expects_operand = true;
++    for token in tokens {
++        if expects_operand {
++            match (token.kind, &*token.raw) {
++                (TokenKind::Punctuation, b"(") => pending.push(Pending::Group),
++                (TokenKind::Punctuation, b"+") => {}
++                (TokenKind::Punctuation, b"-") => pending.push(Pending::Negate),
++                (TokenKind::Punctuation, b"~") => {
++                    pending.push(Pending::Complement);
++                }
++                (TokenKind::Literal, spelling) => {
++                    values
++                        .push(Number::from_literal(spelling, long_is_64_bits)?);
++                    expects_operand = false;
++                }
++                (TokenKind::Identifier, name) => {
++                    values.push(*numbers.get(name)?);
++                    expects_operand = false;
++                }
++                _ => return None,
++            }
++        } else if token.kind == TokenKind::Punctuation && &*token.raw == b")" {
++            loop {
++                match pending.pop()? {
++                    Pending::Group => break,
++                    operator => operator.apply(&mut values)?,
++                }
++            }
++        } else {
++            let (operator, precedence) = BinaryOperator::from_token(token)?;
++            while let Some(earlier) = pending.pop() {
++                let waits = match earlier {
++                    Pending::Group => true,
++                    Pending::Binary(_, earlier) => earlier < precedence,
++                    Pending::Negate | Pending::Complement => false,
++                };
++                if waits {
++                    pending.push(earlier);
++                    break;
++                }
++                earlier.apply(&mut values)?;
++            }
++            pending.push(Pending::Binary(operator, precedence));
++            expects_operand = true;
++        }
++    }
++    if expects_operand {
++        return None;
++    }
++    while let Some(operator) = pending.pop() {
++        operator.apply(&mut values)?;
++    }
++    values.pop()
++}
++
+ fn parse_int_literal_tokens(cursor: &clang::Cursor) -> Option<i64> {
+     use cexpr::expr;
+     use cexpr::expr::EvalResult;
+@@ -599,3 +1041,190 @@ fn duplicated_macro_diagnostic(
+             .display();
+     }
+ }
++
++#[cfg(test)]
++mod macro_value_tests {
++    use super::{
++        evaluate_macro, EvalResult, MacroValue, MacroValues, Number, Token,
++        TokenKind,
++    };
++
++    /// The tokens of `text`, which has a space between each two.
++    fn tokens(text: &str) -> Vec<Token> {
++        text.split(' ')
++            .map(|token| {
++                let kind = match token.as_bytes().first() {
++                    Some(b'0'..=b'9' | b'.' | b'"' | b'\'') => {
++                        TokenKind::Literal
++                    }
++                    Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
++                        TokenKind::Identifier
++                    }
++                    _ => TokenKind::Punctuation,
++                };
++                (kind, token.as_bytes()).into()
++            })
++            .collect()
++    }
++
++    fn evaluate(text: &str, long_is_64_bits: bool) -> Option<MacroValue> {
++        evaluate_macro(
++            &tokens(&format!("M {text}")),
++            &MacroValues::default(),
++            long_is_64_bits,
++        )
++    }
++
++    /// The value of the integer expression `text`.
++    fn integer(text: &str, long_is_64_bits: bool) -> Option<i128> {
++        let MacroValue::Number(Number::Integer(integer)) =
++            evaluate(text, long_is_64_bits)?
++        else {
++            return None;
++        };
++        Some(if integer.is_beyond_i64() {
++            i128::from(integer.bits)
++        } else {
++            i128::from(integer.signed())
++        })
++    }
++
++    #[test]
++    fn an_integer_expression_has_the_value_cpp_gives_it() {
++        let u64_max = i128::from(u64::MAX);
++        let u32_max = i128::from(u32::MAX);
++        for (text, expected) in [
++            ("18446744073709551615U", u64_max),
++            ("0xffff'ffff'ffff'ffff", u64_max),
++            ("( 9223372036854775807L * 2UL + 1UL )", u64_max),
++            ("( 1ULL << 63 )", 1 << 63),
++            ("1LL << 63", i128::from(i64::MIN)),
++            ("~ 0ULL", u64_max),
++            ("- 1 + 0ULL", u64_max),
++            ("~ 0ULL >> 1", i128::from(i64::MAX)),
++            ("~ 0ULL / 2", i128::from(i64::MAX)),
++            ("~ 0ULL % 10", 5),
++            ("~ 0U", u32_max),
++            ("~ 0U >> 1", i128::from(i32::MAX)),
++            ("~ 0U + 0LL", u32_max),
++            ("0xffffffff + 1", 0),
++            ("4294967295 + 1", u32_max + 1),
++            ("- 0x80000000", 1 << 31),
++            ("- 2147483648", -(1 << 31)),
++            ("- 2147483647 - 1", -(1 << 31)),
++            ("- 1", -1),
++            ("- 7 / 2", -3),
++            ("- 7 % 4", -3),
++            ("- 8 >> 1", -4),
++            ("- 1 << 1ULL", -2),
++            ("1 << 30", 1 << 30),
++            ("1 << 31", -(1 << 31)),
++            ("1U << 31", 1 << 31),
++            ("1 << 40", 1 << 40),
++            ("1U << 32", 1 << 32),
++            ("1 + 2 * 3", 7),
++            ("1 | 6 & 3 ^ 1 << 2 - 1", 1 | (6 & 3) ^ (1 << (2 - 1))),
++            ("10 - 4 - 3", 3),
++            ("+ - ~ 5", 6),
++            ("0755", 0o755),
++            ("0b101", 5),
++        ] {
++            assert_eq!(integer(text, true), Some(expected), "{text}");
++        }
++    }
++
++    /// Where `long` has 32 bits, as on Windows.
++    #[test]
++    fn a_long_is_as_wide_as_the_targets() {
++        assert_eq!(integer("~ 0UL", true), Some(i128::from(u64::MAX)));
++        assert_eq!(integer("~ 0UL", false), Some(i128::from(u32::MAX)));
++        assert_eq!(integer("0xffffffffUL + 1", false), Some(0));
++        assert_eq!(integer("~ 0ULL", false), Some(i128::from(u64::MAX)));
++        assert_eq!(integer("~ 0x100000000UL", false), {
++            Some(i128::from(!0x1_0000_0000_u64))
++        });
++    }
++
++    #[test]
++    fn a_floating_expression_converts_its_integers() {
++        for (text, expected) in [
++            ("1.5", 1.5),
++            (".5F", 0.5),
++            ("1 / 2.0", 0.5),
++            ("1 / 2 + 1.5", 1.5),
++            ("- ( 2.5 - 1 )", -1.5),
++            ("~ 0ULL * 1.0", 18_446_744_073_709_551_615.0),
++            ("- 1LL * 1.0", -1.0),
++        ] {
++            assert_eq!(
++                evaluate(text, true),
++                Some(MacroValue::Number(Number::Float(expected))),
++                "{text}"
++            );
++        }
++    }
++
++    #[test]
++    fn characters_and_strings_are_text() {
++        for text in ["'x'", "( 'x' )", "\"a\" \"b\""] {
++            assert!(
++                matches!(evaluate(text, true), Some(MacroValue::Text(_))),
++                "{text}"
++            );
++        }
++    }
++
++    #[test]
++    fn what_cpp_has_no_value_for_has_none() {
++        for text in [
++            "1 / 0",
++            "1 % ( 2 - 2 )",
++            "1.5 + 1 / 0",
++            "~ 1.5",
++            "1.5 % 2",
++            "'x' + 1 / 0",
++            "",
++            "1 2",
++            "( 1",
++            "1 )",
++            "1 +",
++            "UNKNOWN",
++            "sizeof 1",
++        ] {
++            assert_eq!(evaluate(text, true), None, "{text}");
++        }
++    }
++
++    #[test]
++    fn a_macro_may_nest_as_deep_as_it_is_long() {
++        let nested =
++            |depth| format!("{}1{}", "( ".repeat(depth), " )".repeat(depth));
++        assert_eq!(integer(&nested(100_000), true), Some(1));
++        for (operator, expected) in [("+ ", 1), ("- ", 1), ("~ ", 1)] {
++            let text = format!("{}1", operator.repeat(100_000));
++            assert_eq!(integer(&text, true), Some(expected), "{operator}");
++        }
++        assert_eq!(integer(&format!("{}1", "1 - ( ".repeat(3)), true), None);
++    }
++
++    #[test]
++    fn a_macro_passes_its_type_on() {
++        let mut values = MacroValues::default();
++        for (definition, expected) in [
++            ("MAX ~ 0ULL", EvalResult::Int(std::num::Wrapping(-1))),
++            (
++                "HALF MAX / 2",
++                EvalResult::Int(std::num::Wrapping(i64::MAX)),
++            ),
++            ("NAME \"a\"", EvalResult::Str(b"a".to_vec())),
++            ("LONGER ( NAME \"b\" )", EvalResult::Str(b"ab".to_vec())),
++        ] {
++            let tokens = tokens(definition);
++            let value = evaluate_macro(&tokens, &values, true);
++            assert_eq!(value.clone().map(EvalResult::from), Some(expected));
++            if let (Some(name), Some(value)) = (tokens.first(), value) {
++                values.insert(name.raw.to_vec(), value);
++            }
++        }
++    }
++}
