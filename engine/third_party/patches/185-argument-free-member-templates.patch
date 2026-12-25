@@ -1,0 +1,372 @@
+Subject: Report how a member function template may be called
+
+A constructor template takes part in overload resolution beside the
+constructors a class declares. It keeps C++ from declaring an implicit
+default constructor ([class.default.ctor]/1), is itself a default
+constructor where each of its parameters has a default argument or is a
+pack, and can be picked ahead of the copy constructor for an object of the
+class ([over.ics.rank]/3.2):
+
+    struct A { template <typename T> A(T); };                 // no A()
+    struct B { template <typename... T> B(T&&...); };         // B()
+    struct C { C(const C&); template <typename T> C(T&&) = delete; };
+    // moving a C calls the deleted template
+
+`denote_member_function_template` said only that a class declares such a
+template. It now also reports whether it is deleted, whether a call may pass
+no arguments and name no template arguments, which is where each function and
+template parameter has a default or is a pack ([temp.arg.explicit]/4), and by
+which kind of reference a call may pass it an object of the class itself.
+
+A last flag says whether something may still take the template out of
+overload resolution for such a call: a `requires` clause, a parameter a
+concept constrains, a computed template argument, as in
+`typename = std::enable_if_t<(sizeof...(T) > 0)>` or
+`typename = typename U::type`, or a type which may not exist, as `U&&` does
+not where `U` is `void`. Nothing in libclang evaluates one for given
+arguments.
+
+libclang has no query for a default template argument, a pack or a
+`requires` clause, so its printer is asked, which writes the declaration from
+the AST and so does not depend on macros.
+
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 8a1d262..1897d44 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -2073,6 +2073,41 @@ pub struct MemberFunctionTemplateInfo<'a> {
+     /// supply them. A parameter pack counts as the one parameter C++ declared
+     /// it as, whatever number of arguments it goes on to take.
+     pub template_parameters: usize,
++
++    /// Whether C++ declared the member `= delete`.
++    pub is_deleted: bool,
++
++    /// Whether a call may pass no arguments and name no template ones: each
++    /// function and each template parameter has a default or is a pack. A
++    /// constructor template of which that is true is a default constructor
++    /// ([class.default.ctor]/1).
++    pub callable_without_arguments: bool,
++
++    /// For a constructor template, how its first parameter may bind an object
++    /// of the class itself, where a call may pass that one argument. Such a
++    /// template is no copy or move constructor ([class.copy.ctor]/5), but
++    /// overload resolution picks it ahead of one which binds the object less
++    /// closely ([over.ics.rank]/3.2).
++    pub takes_own_object: Option<OwnObjectReference>,
++
++    /// Whether something may take the template out of overload resolution for
++    /// either of those calls: a `requires` clause, a constrained template
++    /// parameter, a template argument computed for a parameter, as
++    /// `std::enable_if_t<(sizeof...(A) > 0)>` is, or a type which may not exist
++    /// for the arguments a call gives it, as `T &&` does not for `void`.
++    pub may_be_constrained: bool,
++}
++
++/// How a constructor template takes an object of its own class.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum OwnObjectReference {
++    /// By a reference such as `const U &`, which binds a `const` lvalue as
++    /// closely as `T(const T&)` does and more closely than
++    /// `T(const volatile T&)`.
++    Lvalue,
++    /// By one such as `U &&`, which binds an lvalue as closely as that and an
++    /// rvalue more closely than any lvalue reference.
++    Rvalue,
+ }
+ 
+ /// What [`ParseCallbacks::denote_conversion_function`] reports about one
+diff --git a/clang.rs b/clang.rs
+index 7be7ce4..3d6da6a 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -209,6 +209,15 @@ impl Cursor {
+         }
+     }
+ 
++    /// Whether the function or function template this cursor declares has a
++    /// `requires` clause. libclang has no query for one, so its printer is
++    /// asked, which writes the clause from the AST.
++    pub(crate) fn has_requires_clause(&self) -> bool {
++        self.terse_pretty_printed()
++            .split(|c: char| !c.is_alphanumeric() && c != '_')
++            .any(|word| word == "requires")
++    }
++
+     /// Get this cursor's referent's display name.
+     ///
+     /// This is not necessarily a valid identifier. It includes extra
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 66442e9..078a197 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -9133,6 +9133,11 @@ pub(crate) mod utils {
+                         is_const: member.is_const(),
+                         visibility: member.visibility(),
+                         template_parameters: member.template_parameters(),
++                        is_deleted: member.is_deleted(),
++                        callable_without_arguments: member
++                            .callable_without_arguments(),
++                        takes_own_object: member.takes_own_object(),
++                        may_be_constrained: member.may_be_constrained(),
+                     },
+                 );
+             });
+diff --git a/ir/comp.rs b/ir/comp.rs
+index acb6558..168e08b 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -16,9 +16,8 @@ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::RUST_DERIVE_IN_ARRAY_LIMIT;
+ use crate::callbacks::{
+     AttributeFacts, ComparisonOperator, FieldInfo, InstantiationKind,
+-    OverloadedOperator,
+-    OverriddenTemplateMember, UngeneratedOperatorReason,
+-    UngeneratedOverloadedOperator,
++    OverloadedOperator, OverriddenTemplateMember, OwnObjectReference,
++    UngeneratedOperatorReason, UngeneratedOverloadedOperator,
+ };
+ use crate::clang;
+ use crate::codegen::struct_layout::align_to;
+@@ -1054,6 +1053,106 @@ pub(crate) struct MemberFunctionTemplate {
+     is_const: bool,
+     visibility: Visibility,
+     template_parameters: usize,
++    is_deleted: bool,
++    callable_without_arguments: bool,
++    takes_own_object: Option<OwnObjectReference>,
++    may_be_constrained: bool,
++}
++
++/// Whether deduction from no arguments gives the template parameter
++/// `parameter` declares a value: it has a default, or is a pack, which is then
++/// empty ([temp.arg.explicit]/4).
++///
++/// libclang has a query for neither, and visits no child for a default which is
++/// a builtin type, so libclang's printer is asked, which writes the declaration
++/// from the AST. It leaves out the default of a template template parameter,
++/// which is that parameter's one child naming a template.
++fn is_supplied_without_arguments(parameter: &clang::Cursor) -> bool {
++    let printed = parameter.pretty_printed();
++    if printed.ends_with(&format!("...{}", parameter.spelling())) {
++        return true;
++    }
++    if parameter.kind() == clang_sys::CXCursor_TemplateTemplateParameter {
++        parameter
++            .collect_children()
++            .iter()
++            .any(|child| child.kind() == clang_sys::CXCursor_TemplateRef)
++    } else {
++        printed.contains(" = ")
++    }
++}
++
++/// Whether `written` names one of `names`.
++fn mentions(written: &str, names: &[String]) -> bool {
++    written
++        .split(|c: char| !c.is_alphanumeric() && c != '_')
++        .any(|word| names.iter().any(|name| name == word))
++}
++
++/// Whether the template argument deduced for `parameter`, or the parameter's
++/// own type, may fail to exist: a concept constrains it, or it is computed. A
++/// pack is empty where nothing is deduced for it and computes nothing then.
++fn may_fail_to_exist(parameter: &clang::Cursor, own: &[String]) -> bool {
++    let printed = parameter.pretty_printed();
++    // A type parameter is declared with `class` or `typename` unless a concept
++    // constrains it.
++    if parameter.kind() == clang_sys::CXCursor_TemplateTypeParameter &&
++        !["class", "typename"]
++            .iter()
++            .any(|keyword| printed.starts_with(keyword))
++    {
++        return true;
++    }
++    let name = parameter.spelling();
++    if printed.ends_with(&format!("...{name}")) {
++        return false;
++    }
++    let others: Vec<String> =
++        own.iter().filter(|other| **other != name).cloned().collect();
++    printed.contains(['<', '(']) ||
++        mentions(&printed, &others) ||
++        printed
++            .split_once(" = ")
++            .is_some_and(|(_, default)| default.contains("::"))
++}
++
++/// How `parameter`, the first of a constructor template of the class `class`,
++/// may bind an object of that class, and whether it certainly does. `own` names
++/// the template's own parameters.
++fn own_object_reference(
++    parameter: &clang::Cursor,
++    class: &str,
++    own: &[String],
++) -> Option<(OwnObjectReference, bool)> {
++    let referent = |spelling: &str| {
++        let spelling = spelling.trim_end_matches("...").trim_end();
++        let (referent, kind) = match spelling.strip_suffix("&&") {
++            Some(referent) => (referent, OwnObjectReference::Rvalue),
++            None => (spelling.strip_suffix('&')?, OwnObjectReference::Lvalue),
++        };
++        let words: Vec<&str> = referent
++            .split_whitespace()
++            .filter(|word| !matches!(*word, "const" | "volatile"))
++            .collect();
++        Some((words.join(" "), kind))
++    };
++    let ty = parameter.cur_type();
++    let (written, kind) = referent(&ty.spelling())?;
++    if written == "auto" || own.contains(&written) {
++        return Some((kind, true));
++    }
++    let (canonical, _) = referent(&ty.canonical_type().spelling())?;
++    let name = canonical.split('<').next().unwrap_or_default();
++    // Of the types a parameter may name, only these can be the class: itself,
++    // a specialization of a template template parameter, and one computed.
++    // Any other class binds an object of this one only as its base, which is
++    // a conversion ([over.best.ics]/6).
++    let may_be_the_class = name.rsplit("::").next() == Some(class) ||
++        canonical.contains("template-parameter") ||
++        (canonical.contains("type-parameter") &&
++            canonical.contains("::") &&
++            !canonical.ends_with('>'));
++    may_be_the_class.then_some((kind, false))
+ }
+ 
+ impl MemberFunctionTemplate {
+@@ -1080,19 +1179,83 @@ impl MemberFunctionTemplate {
+             clang_sys::CXCursor_Constructor => MethodKind::Constructor,
+             _ => return None,
+         };
++        let children = cursor.collect_children();
++        let template_parameters: Vec<&clang::Cursor> = children
++            .iter()
++            .filter(|child| child.is_template_parameter())
++            .collect();
++        let parameters: Vec<&clang::Cursor> = children
++            .iter()
++            .filter(|child| child.kind() == clang_sys::CXCursor_ParmDecl)
++            .collect();
++        // libclang spells the type of a pack `A...`.
++        let is_pack = |parameter: &clang::Cursor| {
++            parameter.cur_type().spelling().ends_with("...")
++        };
++        let is_supplied = |parameter: &&clang::Cursor| {
++            is_pack(parameter) ||
++                super::function::has_default_argument(parameter)
++        };
++        let template_parameters_are_supplied = template_parameters
++            .iter()
++            .all(|parameter| is_supplied_without_arguments(parameter));
++        let callable_without_arguments =
++            parameters.iter().all(is_supplied) &&
++                template_parameters_are_supplied;
++        let own: Vec<String> = template_parameters
++            .iter()
++            .map(|parameter| parameter.spelling())
++            .filter(|name| !name.is_empty())
++            .collect();
++        let own_object = parameters
++            .split_first()
++            .filter(|(_, rest)| {
++                matches!(kind, MethodKind::Constructor) &&
++                    rest.iter().all(is_supplied)
++            })
++            .and_then(|(first, _)| {
++                own_object_reference(
++                    first,
++                    &cursor.semantic_parent().spelling(),
++                    &own,
++                )
++            });
++        let first_parameter_deduces = |parameter: &clang::Cursor| {
++            parameters.first().is_some_and(|first| {
++                mentions(
++                    &first.cur_type().spelling(),
++                    &[parameter.spelling()],
++                )
++            })
++        };
++        let may_be_constrained = cursor.has_requires_clause() ||
++            template_parameters
++                .iter()
++                .any(|parameter| may_fail_to_exist(parameter, &own)) ||
++            (callable_without_arguments &&
++                parameters.iter().any(|parameter| {
++                    !is_pack(parameter) &&
++                        mentions(&parameter.cur_type().spelling(), &own)
++                })) ||
++            own_object.is_some_and(|(_, certain)| !certain) ||
++            // Nothing gives it a value.
++            !template_parameters.iter().all(|parameter| {
++                is_supplied_without_arguments(parameter) ||
++                    first_parameter_deduces(parameter)
++            });
+         Some(Self {
+             name: cursor.spelling(),
+             kind,
+             is_const: cursor.method_is_const(),
+             visibility: Visibility::from(cursor.access_specifier()),
+             // The parameters the member declares, a pack counting as the one
+-            // parameter it is: libclang exposes no test for a pack, and the
+-            // count is of what C++ declared rather than of what a call supplies.
+-            template_parameters: cursor
+-                .collect_children()
+-                .iter()
+-                .filter(|child| child.is_template_parameter())
+-                .count(),
++            // parameter it is: the count is of what C++ declared rather than
++            // of what a call supplies.
++            template_parameters: template_parameters.len(),
++            is_deleted: cursor.terse_pretty_printed().contains("= delete"),
++            callable_without_arguments,
++            takes_own_object: own_object.map(|(reference, _)| reference),
++            may_be_constrained,
+         })
+     }
+ 
+@@ -1120,6 +1283,28 @@ impl MemberFunctionTemplate {
+     pub(crate) fn template_parameters(&self) -> usize {
+         self.template_parameters
+     }
++
++    /// Whether C++ declared the member `= delete`.
++    pub(crate) fn is_deleted(&self) -> bool {
++        self.is_deleted
++    }
++
++    /// How a constructor template may bind an object of its own class.
++    pub(crate) fn takes_own_object(&self) -> Option<OwnObjectReference> {
++        self.takes_own_object
++    }
++
++    /// Whether each function and each template parameter has a default or is
++    /// a pack.
++    pub(crate) fn callable_without_arguments(&self) -> bool {
++        self.callable_without_arguments
++    }
++
++    /// Whether something may take the template out of overload resolution for
++    /// a call passing no arguments or an object of its class.
++    pub(crate) fn may_be_constrained(&self) -> bool {
++        self.may_be_constrained
++    }
+ }
+ 
+ /// One conversion function of a class.
+diff --git a/ir/function.rs b/ir/function.rs
+index 9cb3c15..65bfa90 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -229,7 +229,7 @@ pub(crate) fn default_arguments(cursor: &clang::Cursor) -> Vec<bool> {
+ /// parameter has as children are in its type - an array bound, a template
+ /// argument, the operand of `decltype` - and end before its name, or before
+ /// the bracket closing them where it has none.
+-fn has_default_argument(parameter: &clang::Cursor) -> bool {
++pub(crate) fn has_default_argument(parameter: &clang::Cursor) -> bool {
+     // SAFETY: the ranges and locations are libclang's own for cursors of the
+     // translation unit, which outlives every cursor bindgen holds.
+     let end = unsafe { clang_sys::clang_getRangeEnd(parameter.extent()) };
