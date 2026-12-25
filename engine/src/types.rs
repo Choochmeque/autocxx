@@ -446,15 +446,10 @@ const VA_LIST_SPELLINGS: [&str; 9] = [
 ///
 /// Only at the top level, and in `std` for the AAPCS `__va_list`, which is
 /// where the C and C++ standards reserve these names. Somebody's own
-/// `mylib::va_list` is their own type.
-///
-/// One route past this, on the targets which spell `va_list` as a typedef for
-/// `char *` and only there: reached through a using-declaration - which is how
-/// `<cstdarg>` provides `std::va_list` - the parameter arrives from bindgen as
-/// `*mut c_char` with no name left to read, and binds. On every other target
-/// the same route ends at a struct, which is refused. What the name would buy
-/// there is uniformity, not correctness: where the typedef is `char *` the
-/// binding it produces is that same type under its own name.
+/// `mylib::va_list` is their own type. Reached through a using-declaration,
+/// which is how `<cstdarg>` provides `std::va_list`, the parameter arrives
+/// under one of these names on every target: the typedef where it is `char *`,
+/// the record elsewhere.
 pub fn is_va_list(name: &QualifiedName) -> bool {
     let mut ns = name.ns_segment_iter();
     match ns.next() {
