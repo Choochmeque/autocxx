@@ -91,6 +91,37 @@ fn test_using_declared_enumerators_bind_on_the_importer() {
     );
 }
 
+/// An enumerator named `_`, which bindgen escapes as `__`, binds on the class
+/// a using-declaration brings it into, under the escape.
+#[test]
+fn test_using_declared_enumerator_named_underscore() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class ue_UB {
+        public:
+            enum Us : uint32_t { _ = 13u };
+        };
+        class ue_UD : public ue_UB {
+        public:
+            using ue_UB::_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ue_UD::__.0, 13);
+        },
+        directives_from_lists(&["ue_UD"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["The enumerator `ue_UD::_`, of `ue_UB::Us`".to_string()]),
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// Each enumerator of the enumeration a public `using enum` names is an
 /// associated constant of the class, the enumeration being found as C++
 /// finds it: in the class's bases, in enclosing namespaces, through a

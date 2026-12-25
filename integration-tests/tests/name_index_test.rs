@@ -440,6 +440,44 @@ fn test_directives_reach_keyword_items_by_their_cpp_names() {
     );
 }
 
+/// `_` is a C++ identifier, which bindgen escapes as `__` like a keyword. A
+/// directive reaches a constant, a variable and a function of that name by
+/// it in a namespace. At global scope C++ reserves the name ([lex.name]/3).
+#[test]
+fn test_directives_reach_items_named_underscore() {
+    let cxx = indoc! {"
+        namespace us_v { int32_t _ = 5; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace us_n {
+            constexpr int32_t type = 2;
+            constexpr int32_t _ = 3;
+        }
+        namespace us_v { extern int32_t _; }
+        namespace us_f { inline uint32_t _(uint32_t x) { return x + 6; } }
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            assert_eq!(ffi::us_n::type_, 2);
+            assert_eq!(ffi::us_n::__, 3);
+            unsafe { assert_eq!(ffi::us_v::__, 5); }
+            assert_eq!(ffi::us_f::__(1), 7);
+        },
+        quote! {
+            generate!("us_n::type")
+            generate!("us_n::_")
+            generate!("us_v::_")
+            generate!("us_f::_")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// A class named after a Rust keyword cannot be bound, and a directive naming
 /// it as C++ does reaches it and says so, rather than finding nothing.
 #[test]
