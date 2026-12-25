@@ -29,12 +29,16 @@ generate some placeholder function or struct with documentation explaining what 
 
 _This_ is why it's crucial to use an IDE with `autocxx`.
 
-A few kinds of declaration never reach `autocxx` at all, because `bindgen` skips them while it
+Two kinds of declaration never reach `autocxx` at all, because `bindgen` skips them while it
 reads the header and says nothing: function-like macros and macros whose value is not a
-constant, friend functions defined only inside their class, functions with hidden visibility
-and anything in an anonymous namespace that a directive names. Under `generate_all!` these leave
-no placeholder; a `generate!` naming one fails, and its error lists these kinds. To reach one
-from Rust, declare a function with external linkage in a named namespace which uses it.
+constant, and friend functions defined only inside their class. Under `generate_all!` these
+leave no placeholder; a `generate!` naming one fails, and its error lists these kinds. To reach
+one from Rust, declare a function which uses it and bind that.
+
+Everything else does reach `autocxx`, and what it cannot bind is explained where it would have
+been. A function with hidden visibility binds where the header defines it, and is refused with a
+note where it is only declared (see [attributes](attributes.md)); what an anonymous namespace
+declares binds under the name of the enclosing scope (see [naming](naming.md)).
 
 ## How can I see what bindings `autocxx` has generated?
 
