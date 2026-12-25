@@ -634,7 +634,7 @@ impl ClassGraph {
             if !seen.insert(class) {
                 continue;
             }
-            let (node, hidden) = self.sight(class);
+            let (node, hidden) = self.sight_past_typedefs(class);
             unseen = unseen.or(hidden);
             let Some(node) = node else {
                 continue;
@@ -1391,8 +1391,8 @@ mod tests {
             g.reaches(&qn("D"), BaseNaming::Resolved, |base| *base == qn("A")),
             Answer::Yes
         );
-        // The alias is no class, so nothing is known above it.
-        assert_eq!(reaches(&g, "D", "A"), Answer::Unknown(no_class("BAlias")));
+        // The alias is no class, so this naming walks no further.
+        assert_eq!(reaches(&g, "D", "A"), Answer::No);
     }
 
     #[test]
@@ -1672,6 +1672,20 @@ mod tests {
             })
         );
         assert_eq!(held_twice.get(&qn("Plain")), None);
+    }
+
+    /// A typedef hides nothing, so a class deriving through one from a class
+    /// without a virtual base holds none twice.
+    #[test]
+    fn virtual_bases_held_twice_are_not_behind_a_typedef() {
+        let g = graph(vec![
+            ("V", Vec::new()),
+            ("A", vec![virtually(base("V"))]),
+            ("Empty", Vec::new()),
+            ("D", vec![through("Alias", base("Empty"))]),
+        ]);
+        let held_twice = g.virtual_bases_held_twice(BaseNaming::Reported);
+        assert!(!held_twice.contains_key(&qn("D")));
     }
 
     #[test]
