@@ -294,6 +294,8 @@ What you get:
   has an enum of its own: `S<int>::E` and `S<char>::E` are two types. `S::E`
   names none. So `generate!("S::E")` is an error saying why. A function naming
   `S<int>::E`, directly or through a typedef, is left out with a note.
+  An instantiation made from a partial specialization has the enums that
+  partial specialization declares. They are left out in the same way.
   Declare the enum outside the template to bind it.
 * The type is generated in your crate, so you can give it methods and traits of
   your own with an `impl ffi::Colour` block.

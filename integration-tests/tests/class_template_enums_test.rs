@@ -153,3 +153,60 @@ fn test_enum_of_class_template_is_noted() {
         None,
     );
 }
+
+const PARTIAL_SPECIALIZATION: &str = indoc! {"
+    template <class T, class U> struct ps_P { enum E { x = 1 }; T t; };
+    template <class T> struct ps_P<T, int> {
+        enum E { y = 7, z };
+        enum F { f = 3 };
+        T t;
+        double extra;
+    };
+    typedef ps_P<char, int> ps_Pi;
+    inline ps_P<char, int>::F ps_f() { return ps_P<char, int>::f; }
+    inline const ps_Pi& ps_get() { static ps_Pi p{'a', 2.0}; return p; }
+    inline int ps_read(const ps_Pi& p) { return static_cast<int>(p.extra); }
+"};
+
+/// An instantiation made from a partial specialization is a class of its own
+/// size, passed by reference; an enum only its partial specialization declares
+/// is an enum of that instantiation and refused as one; the primary
+/// template's enum, which is not the instantiation's, keeps its own
+/// enumerators only.
+#[test]
+fn test_enums_of_an_instantiation_of_a_partial_specialization_are_noted() {
+    run_test_ex(
+        "",
+        PARTIAL_SPECIALIZATION,
+        quote! { assert_eq!(ffi::ps_read(unsafe { ffi::ps_get() }), autocxx::c_int(2)); },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "F could not be generated because: This enum is declared in a class template instantiation".to_string(),
+                "pub const x : Self = root :: ps_P_E (1)".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "root :: ps_P_E (7)".to_string(),
+                "root :: ps_P_E (8)".to_string(),
+                "type_id ! (\"F\")".to_string(),
+                "type_id ! (\"ps_P::E\")".to_string(),
+                "pub fn ps_f".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Asked for by name, a function naming such an enum is an error saying why.
+#[test]
+fn test_enum_of_an_instantiation_of_a_partial_specialization_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        PARTIAL_SPECIALIZATION,
+        quote! {},
+        quote! { generate!("ps_f") generate!("ps_read") },
+        None,
+        &["EnumInInstantiation"],
+    );
+}
