@@ -387,6 +387,11 @@ pub enum ConvertErrorFromCpp {
         subclass: String,
         superclass: QualifiedName,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} has a destructor which is deleted, by its declaration or because a base's or member's is, or private, or declared inline or with hidden visibility and not defined in the headers, so no generated code can call its destructor, and the C++ part of a Rust subclass is destroyed through it.", .superclass.to_cpp_name())]
+    SubclassOfClassWithUncallableDestructor {
+        subclass: String,
+        superclass: QualifiedName,
+    },
     #[error("C++ declares an item named '{0}' in the global namespace, where the C++ autocxx generates defines a helper of that name. Rename the C++ item, or move it into a namespace.")]
     NameReservedForPrelude(String),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. autocxx names its {role} {name}, which C++ gives an item of its own. Name the subclass otherwise.")]

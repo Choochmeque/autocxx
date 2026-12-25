@@ -503,6 +503,9 @@ pub struct SubclassAnalysis {
     /// Whether C++ declared the superclass's destructor `final`, which no
     /// class may derive from either; the directive is refused.
     pub(crate) superclass_destructor_final: bool,
+    /// Whether the superclass's declared destructor is one no generated code
+    /// can call, which the peer's destructor would; the directive is refused.
+    pub(crate) superclass_destructor_uncallable: bool,
     /// Whether the peer re-declares the superclass's assignment operators
     /// with a using-declaration: one of them is virtual, which the peer's
     /// implicit copy assignment operator would hide (GCC's
@@ -630,6 +633,10 @@ pub struct PublicConstructors {
     /// Whether the destructor is deleted, explicitly or implicitly, so that
     /// nobody may call it: unlike an inaccessible one, not even a friend.
     pub(crate) destructor_deleted: bool,
+    /// Whether we positively established that a derived class's destructor
+    /// cannot call this one: it is private, deleted, or implicitly deleted by
+    /// a base or member. Never set for types we didn't analyze.
+    pub(crate) destructor_uncallable_from_subclass: bool,
     /// Why C++'s rules withheld each of the constructors we'd otherwise have
     /// offered, where we know and it's worth saying. Purely for documenting
     /// the absence to whoever reads the bindings; nothing is generated from
@@ -701,6 +708,7 @@ impl PublicConstructors {
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
             destructor_deleted: items_found.destructor.is_deleted(),
+            destructor_uncallable_from_subclass: !items_found.destructor.callable_subclass(),
             why_no_constructors: items_found.why_no_constructors.clone(),
             destructor_omitted_as_trivial,
             abstract_without_virtual_destructor: false,
@@ -2281,25 +2289,42 @@ impl<'a> FnAnalyzer<'a> {
     fn add_subclass_constructors(&mut self, apis: ApiVec<FnPrePhase2>) -> ApiVec<FnPrePhase3> {
         let mut results = ApiVec::new();
 
-        // C++ lets no class derive from one whose destructor is `final`.
-        let final_destructors: HashSet<QualifiedName> = apis
-            .iter()
-            .filter_map(|api| match api {
-                Api::Function {
-                    fun,
-                    analysis:
-                        FnAnalysis {
-                            kind: FnKind::TraitMethod { impl_for, .. },
-                            ..
-                        },
-                    ..
-                } if fun.facts.is_final
-                    && matches!(
+        // The classes whose declared destructor answers `test`.
+        let destructors_where = |test: &dyn Fn(&FunctionFacts) -> bool| -> HashSet<QualifiedName> {
+            apis.iter()
+                .filter_map(|api| match api {
+                    Api::Function {
+                        fun,
+                        analysis:
+                            FnAnalysis {
+                                kind: FnKind::TraitMethod { impl_for, .. },
+                                ..
+                            },
+                        ..
+                    } if matches!(
                         fun.facts.special_member,
                         Some(SpecialMemberKind::Destructor)
-                    ) =>
+                    ) && test(&fun.facts) =>
+                    {
+                        Some(impl_for.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // C++ lets no class derive from one whose destructor is `final`.
+        let final_destructors = destructors_where(&|facts| facts.is_final);
+        // A peer's destructor calls its superclass's ([class.dtor]/13), which
+        // the analysis of special members says it cannot where C++ deleted it,
+        // explicitly or for a base or member ([class.dtor]/7), or made it
+        // private, or where no definition can be called.
+        let uncallable_destructors: HashSet<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, analysis, .. }
+                    if analysis.constructors.destructor_uncallable_from_subclass =>
                 {
-                    Some(impl_for.clone())
+                    Some(name.name.clone())
                 }
                 _ => None,
             })
@@ -2464,6 +2489,8 @@ impl<'a> FnAnalyzer<'a> {
                             .parse_callback_results
                             .is_final_class(&superclass),
                         superclass_destructor_final: final_destructors.contains(&superclass),
+                        superclass_destructor_uncallable: uncallable_destructors
+                            .contains(&superclass),
                         superclass_assignment_using: virtual_assignment_classes
                             .contains(&superclass),
                         override_inherited_refusal: self
