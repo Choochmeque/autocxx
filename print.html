@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-dce65249.js";
+            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -898,16 +898,20 @@ copied out of a map or a thrown exception is handed over as it is.</p>
 <li>
 <p>The enumerators of an anonymous enum are constants of its integer type. One
 declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>. Each one is asked for by that name, as in
-<code>generate!("A_LOW")</code>: generating <code>A</code> does not bring them.</p>
+<code>generate!("A_LOW")</code>: generating <code>A</code> does not bring them. One declared in a
+namespace keeps its own name in that namespace: <code>Y</code> in <code>namespace n { enum { Y }; }</code> is <code>ffi::n::Y</code>, asked for as <code>generate!("n::Y")</code>. One which hides a
+class of its name leaves the name to the class and is left out with a note.</p>
 </li>
 <li>
-<p>An enum declared inside a class template is one type for every
-specialization, so it has a constant for an enumerator whose value is the
-same in each: <code>b</code> in <code>template &lt;class T&gt; struct S { enum E { a = sizeof(T), b = 2 }; };</code>. An enumerator whose value depends on a template parameter, or
-on another enumerator, has no constant. Where such an enum has no fixed
-type and every value is known, its integer type is the one the compiler
-gives those values outside a template. With MSVC that is always <code>int</code>, so an
-enumerator whose value <code>int</code> cannot hold has no constant.</p>
+<p>An enum declared inside a class template is not bound. Each specialization
+has an enum of its own: <code>S&lt;int&gt;::E</code> and <code>S&lt;char&gt;::E</code> are two types. <code>S::E</code>
+names none. So <code>generate!("S::E")</code> is an error saying why. A function naming
+<code>S&lt;int&gt;::E</code>, directly or through a typedef, is left out with a note.
+An instantiation made from a partial specialization has the enums that
+partial specialization declares. They are left out in the same way.
+So is a member enum explicitly specialized for one specialization,
+<code>template &lt;&gt; enum S&lt;int&gt;::E : int { .. };</code>, which has its own enumerators.
+Declare the enum outside the template to bind it.</p>
 </li>
 <li>
 <p>The type is generated in your crate, so you can give it methods and traits of
@@ -1254,6 +1258,10 @@ method of that name which your own Rust <code>impl</code> block gives the class 
 clashes with the generated one.</p>
 <p>An instantiation with <code>begin</code> and <code>end</code> can also be walked from Rust: see
 <a href="#iterating-c-ranges">Iterating C++ ranges</a>.</p>
+<p>An alias template names the type it stands for with the arguments put in.
+With <code>template &lt;class T&gt; using Id = T;</code>, <code>Id&lt;Point&gt;</code> is a <code>Point</code> in a
+signature. One naming no class is that type with its typedefs looked
+through: <code>Id&lt;int32_t&gt;</code> is an <code>int</code>, an <code>autocxx::c_int</code>, as C++ resolves it.</p>
 <h3 id="naming-an-instantiation-concrete"><a class="header" href="#naming-an-instantiation-concrete">Naming an instantiation: <code>concrete!</code></a></h3>
 <p>autocxx names each instantiation it binds after its C++ spelling:
 <code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A reference among the
