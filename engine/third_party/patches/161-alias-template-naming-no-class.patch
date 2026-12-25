@@ -1,0 +1,109 @@
+Subject: Write an alias template specialization naming no class as that type
+
+A specialization of an alias template is the type the alias names, with
+the arguments substituted ([temp.alias]/2): `Id<int>` for
+`template <class T> using Id = T;` is `int`. libclang reports the alias
+template itself as the declaration of such a type where what it names is
+no class, and bindgen writes it as an instantiation of the alias,
+`Id<c_int>`. The alias is written `pub type Id<T> = T;`, so the Rust
+compiles, but a consumer which names the type back to C++ by how it was
+written names the alias template with arguments it has to keep, and one
+which refuses an alias template refuses a plain `int`.
+
+Such a type is now parsed as its canonical type, which is what C++ says
+it is, both where its alias template is already resolved and where it
+is not. A template argument is parsed at the alias template, which a
+type with no declaration of its own, such as `int`, would be looked up
+at, so such an argument is parsed at its canonical type's declaration.
+A specialization naming a class is unchanged: libclang reports the class
+as its declaration and bindgen already reads it as that class's
+specialization. One whose canonical type is dependent, inside a
+template, is unchanged as well.
+
+diff --git a/ir/context.rs b/ir/context.rs
+index 402146b..348699d 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -26,7 +26,9 @@ use super::item_kind::ItemKind;
+ use super::module::{Module, ModuleKind};
+ use super::template::{TemplateInstantiation, TemplateParameters};
+ use super::traversal::{self, Edge, ItemTraversal};
+-use super::ty::{FloatKind, Type, TypeKind};
++use super::ty::{
++    names_no_class_through_alias_template, FloatKind, Type, TypeKind,
++};
+ use crate::callbacks::{
+     AttributeFacts, AttributeTarget, ComparisonFunction, ComparisonOperator,
+     CppAttribute,
+@@ -2773,6 +2775,12 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                         {
+                             return None;
+                         }
++                        // Whatever the location names, a specialization naming
++                        // no class is that type: see
++                        // `names_no_class_through_alias_template`.
++                        if names_no_class_through_alias_template(ty) {
++                            return None;
++                        }
+ 
+                         return self
+                             .instantiate_template(with_id, id, ty, location)
+diff --git a/ir/ty.rs b/ir/ty.rs
+index a607dd2..aeb7379 100644
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -128,6 +128,28 @@ impl FunctionPointerFacts {
+ ///
+ pub(crate) const RUST_DERIVE_IN_ARRAY_LIMIT: usize = 32;
+ 
++/// Whether `ty` is a specialization of an alias template naming a type which
++/// is no class, such as `Id<int>` for `template <class T> using Id = T;`.
++///
++/// Such a specialization is the type the alias names ([temp.alias]/2), and
++/// libclang reports the alias template as its declaration only where that
++/// type is no class. Read as an instantiation of the alias it would name a
++/// template, not a type. One whose type depends on a template parameter is
++/// not one.
++pub(crate) fn names_no_class_through_alias_template(ty: &clang::Type) -> bool {
++    use clang_sys::{
++        CXCursor_TypeAliasTemplateDecl, CXType_Dependent, CXType_Invalid,
++        CXType_Unexposed,
++    };
++    let canonical = ty.canonical_type();
++    ty.declaration().kind() == CXCursor_TypeAliasTemplateDecl &&
++        *ty != canonical &&
++        !matches!(
++            canonical.kind(),
++            CXType_Unexposed | CXType_Dependent | CXType_Invalid
++        )
++}
++
+ impl Type {
+     /// Get the underlying `CompInfo` for this type as a mutable reference, or
+     /// `None` if this is some other kind of type.
+@@ -1181,6 +1203,25 @@ impl Type {
+             }
+         }
+ 
++        if names_no_class_through_alias_template(ty) {
++            debug!("Alias template naming no class: {ty:?}");
++            // A template argument is parsed at the template it names, and a
++            // type without a declaration of its own would be looked up there.
++            let through = location.referenced().unwrap_or(location);
++            let location = if through.is_template_like() {
++                canonical_ty.declaration()
++            } else {
++                location
++            };
++            return Self::from_clang_ty(
++                potential_id,
++                &canonical_ty,
++                location,
++                parent_id,
++                ctx,
++            );
++        }
++
+         let kind = if location.kind() == CXCursor_TemplateRef ||
+             (ty.template_args().is_some() && ty_kind != CXType_Typedef)
+         {

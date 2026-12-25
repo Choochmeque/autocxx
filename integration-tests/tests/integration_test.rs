@@ -40169,9 +40169,8 @@ fn test_anonymous_namespace_alias_in_template_argument_binds() {
 }
 
 /// Alias templates declared in an anonymous namespace, nested and as the
-/// argument of a template, in parameters and returns, bind as what they name.
-/// One which names its own parameter reaches autocxx as the alias, which is
-/// refused as one declared anywhere else is.
+/// argument of a template, in parameters and returns, bind as what they name,
+/// one naming its own parameter included.
 #[test]
 fn test_anonymous_namespace_alias_templates_bind() {
     let hdr = indoc! {"
@@ -40193,17 +40192,10 @@ fn test_anonymous_namespace_alias_templates_bind() {
         quote! {
             assert_eq!(ffi::inspect(&ffi::make()), c_int(5));
             assert_eq!(ffi::nested(&ffi::make_nested()), c_int(7));
+            assert_eq!(ffi::twice(c_int(3)), c_int(6));
         },
-        &["make", "inspect", "make_nested", "nested"],
+        &["make", "inspect", "make_nested", "nested", "twice"],
         &[],
-    );
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        quote! {},
-        &["twice"],
-        &[],
-        "Found an attempt at using a specialization of Id, a template autocxx could not generate: This typedef takes generic parameters",
     );
 }
 
@@ -50956,11 +50948,9 @@ fn test_alias_template_naming_its_own_specialization_binds() {
 
 /// Through such an alias template, `std::string` is the
 /// `std::basic_string<char>` specialization clang resolves it to, which is
-/// `std::string` as that spelling is. A scalar stays an instantiation of the
-/// alias template itself, which is refused, although the scalar binds spelled
-/// directly.
+/// `std::string` as that spelling is. A scalar is the scalar.
 #[test]
-fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
+fn test_alias_template_naming_a_string_or_a_scalar_binds() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string>
@@ -50980,6 +50970,7 @@ fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
     "};
     let rs = quote! {
         assert_eq!(ffi::ar::const_int_value(autocxx::c_int(2)), 2);
+        assert_eq!(ffi::ar::int_value(autocxx::c_int(3)), 3);
         cxx::let_cxx_string!(s = "four");
         assert_eq!(ffi::ar::string_size(&s), 4);
         assert_eq!(ffi::ar::basic_string_size(&s), 4);
@@ -50994,12 +50985,55 @@ fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
             rs.clone(),
             quote! { generate_ns!("ar") },
             builder_modifier,
-            Some(make_checks(vec![
-                make_error_finder("int_value"),
-                make_string_finder(vec![
-                    "std::remove_reference_t could not be generated because".to_string(),
-                ]),
-            ])),
+            None,
+            None,
+        );
+    }
+}
+
+/// A specialization of an alias template is the type the alias names
+/// ([temp.alias]/2), so one naming a scalar binds as that scalar with its
+/// typedefs looked through, `Id<int32_t>` as `int`: as a parameter and a
+/// return, by reference, nested in another alias template and as the
+/// argument of a class template. One naming a class binds as that class.
+#[test]
+fn test_alias_template_naming_a_scalar_binds_as_the_scalar() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace al {
+        template <class T> using Id = T;
+        template <class T> using IdId = Id<Id<T>>;
+        template <class T> struct Holder { T value; };
+        struct Pt { int32_t x; };
+        inline Id<int32_t> three() { return 3; }
+        inline int32_t twice(Id<int32_t> x) { return 2 * x; }
+        inline int32_t read(const Id<int32_t>& x) { return x; }
+        inline int32_t nested(IdId<int32_t> x) { return x + 1; }
+        inline Id<Pt> make_pt(int32_t x) { return Pt{x}; }
+        inline int32_t px(const Id<Pt>& p) { return p.x; }
+        inline Holder<Id<int32_t>> held(int32_t v) { return Holder<Id<int32_t>>{v}; }
+        inline int32_t unhold(const Holder<Id<int32_t>>& h) { return h.value; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::al::three(), autocxx::c_int(3));
+        assert_eq!(ffi::al::twice(autocxx::c_int(4)), 8);
+        assert_eq!(ffi::al::read(&autocxx::c_int(5)), 5);
+        assert_eq!(ffi::al::nested(autocxx::c_int(6)), 7);
+        assert_eq!(ffi::al::px(&ffi::al::make_pt(8).within_unique_ptr()), 8);
+        assert_eq!(ffi::al::unhold(&ffi::al::held(9)), 9);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("al") },
+            builder_modifier,
+            None,
             None,
         );
     }
