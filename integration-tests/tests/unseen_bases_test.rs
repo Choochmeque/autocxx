@@ -259,10 +259,11 @@ fn test_base_which_may_be_held_twice_is_not_copied_on_msvc() {
     );
 }
 
-/// A typedef base hides nothing, so a class with one is copied and moved
-/// beside an unrelated virtual base, on MSVC too.
+/// A typedef base hides nothing. Nor does an instantiation of a class template
+/// without bases. A class with one is copied and moved beside an unrelated
+/// virtual base, on MSVC too.
 #[test]
-fn test_typedef_base_beside_a_virtual_base_keeps_copy_and_move() {
+fn test_base_hiding_nothing_beside_a_virtual_base_keeps_copy_and_move() {
     let hdr = indoc! {"
         #include <cstdint>
         struct uc_V {};
@@ -270,6 +271,8 @@ fn test_typedef_base_beside_a_virtual_base_keeps_copy_and_move() {
         struct uc_Empty {};
         using uc_Alias = uc_Empty;
         struct uc_D : uc_Alias { uc_D() {} int32_t d() const { return v; } int32_t v = 4; };
+        template <class T> struct uc_W { T w{}; };
+        struct uc_I : uc_W<int32_t> { uc_I() {} int32_t i() const { return v; } int32_t v = 5; };
     "};
     run_test_ex(
         "",
@@ -279,8 +282,12 @@ fn test_typedef_base_beside_a_virtual_base_keeps_copy_and_move() {
             moveit! { let copied = autocxx::moveit::new::copy(&*d); }
             moveit! { let moved = autocxx::moveit::new::mov(copied); }
             assert_eq!(moved.d(), 4);
+            let i = ffi::uc_I::new().within_unique_ptr();
+            moveit! { let copied = autocxx::moveit::new::copy(&*i); }
+            moveit! { let moved = autocxx::moveit::new::mov(copied); }
+            assert_eq!(moved.i(), 5);
         },
-        quote! { generate!("uc_V") generate!("uc_A") generate!("uc_Empty") generate!("uc_D") },
+        quote! { generate!("uc_V") generate!("uc_A") generate!("uc_Empty") generate!("uc_D") generate!("uc_I") },
         None,
         None,
         None,

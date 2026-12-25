@@ -372,6 +372,18 @@ impl UnnamedBases {
             any_virtual: reported.any_unnamed_virtual,
         }
     }
+
+    /// Whether some class may lie behind these bases or be inherited
+    /// virtually among them.
+    fn may_hide_a_base(&self) -> bool {
+        self.any_virtual
+            || self.instantiations.is_empty()
+            || self.count != self.instantiations.len()
+            || !self
+                .instantiations
+                .iter()
+                .all(InstantiationEdge::holds_no_bases)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -703,18 +715,24 @@ impl ClassGraph {
     /// A class declaring or inheriting a virtual base holds the one subobject
     /// of it every virtual path shares; a non-virtual path to it is a second.
     /// Where a class on the way has bases the graph does not see, a second
-    /// path, or the virtual base itself, may lie behind them.
+    /// path, or the virtual base itself, may lie behind them. None lies behind
+    /// an instantiation of a class template without bases.
     #[must_use]
     pub fn virtual_bases_held_twice(
         &self,
         naming: BaseNaming,
     ) -> HashMap<QualifiedName, HeldTwice> {
-        let declaring_virtual_bases: Vec<(&QualifiedName, &ClassNode)> = self
+        let mut graph = self.clone();
+        for node in graph.classes.values_mut() {
+            node.has_unnamed_base &= node.unnamed.may_hide_a_base();
+        }
+        let declaring_virtual_bases: Vec<(&QualifiedName, &ClassNode)> = graph
             .classes
             .iter()
             .filter(|(_, node)| node.bases.iter().any(BaseEdge::is_virtual))
             .collect();
-        self.classes
+        graph
+            .classes
             .keys()
             .filter_map(|class| {
                 let mut maybe = None;
@@ -722,7 +740,7 @@ impl ClassGraph {
                     let reached = if *declarer == class {
                         Answer::Yes
                     } else {
-                        self.derives_from(class, declarer, naming)
+                        graph.derives_from(class, declarer, naming)
                     };
                     let virtual_bases = node
                         .bases
@@ -731,7 +749,7 @@ impl ClassGraph {
                         .map(|edge| edge.name(naming));
                     for base in virtual_bases {
                         let held = match &reached {
-                            Answer::Yes => self
+                            Answer::Yes => graph
                                 .subobjects(class, base, Inheritance::Any, naming)
                                 .several(),
                             other => other.clone(),
@@ -1686,6 +1704,44 @@ mod tests {
         ]);
         let held_twice = g.virtual_bases_held_twice(BaseNaming::Reported);
         assert!(!held_twice.contains_key(&qn("D")));
+    }
+
+    /// An instantiation of a class template without bases leads to no other
+    /// class, unlike one of a template with bases. One inherited virtually may
+    /// be held twice itself.
+    #[test]
+    fn virtual_bases_held_twice_are_not_behind_an_instantiation_without_bases() {
+        let held_twice = |template_has_bases, is_virtual| {
+            let mut g = graph_with_unnamed(
+                vec![
+                    ("V", Vec::new()),
+                    ("A", vec![virtually(base("V"))]),
+                    ("D", Vec::new()),
+                    ("M", vec![base("A"), base("D")]),
+                ],
+                &["D"],
+            );
+            if let Some(node) = g.classes.get_mut(&qn("D")) {
+                let edge = InstantiationBase {
+                    is_virtual,
+                    ..instantiation(Some("W"), InstantiationKind::Implicit)
+                };
+                node.unnamed = UnnamedBases {
+                    instantiations: vec![InstantiationEdge {
+                        base: edge,
+                        template_has_bases,
+                    }],
+                    any_other: false,
+                    count: 1,
+                    any_virtual: is_virtual,
+                };
+            }
+            let held_twice = g.virtual_bases_held_twice(BaseNaming::Reported);
+            ["D", "M"].map(|class| held_twice.contains_key(&qn(class)))
+        };
+        assert_eq!(held_twice(false, false), [false, false]);
+        assert_eq!(held_twice(true, false), [true, true]);
+        assert_eq!(held_twice(false, true), [true, true]);
     }
 
     #[test]
