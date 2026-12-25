@@ -331,6 +331,33 @@ fn test_member_class_of_instantiation_is_refused() {
     );
 }
 
+/// Named through a typedef, a member class of an instantiation binds as an
+/// opaque type under the typedef's name, which functions pass by reference.
+/// Spelled directly the class is refused, as above: bindgen names it by its
+/// member name alone.
+#[test]
+fn test_member_class_of_instantiation_binds_through_a_typedef() {
+    let hdr = indoc! {"
+        template <class T> struct TbO { struct N { T m; }; };
+        typedef TbO<int>::N TbNI;
+        inline const TbNI& tb_mk() { static TbNI n{5}; return n; }
+        inline int tb_r(const TbNI& n) { return n.m; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            fn opaque<T: autocxx::cxx::ExternType<Kind = autocxx::cxx::kind::Opaque>>() {}
+            opaque::<ffi::TbNI>();
+            assert_eq!(ffi::tb_r(unsafe { ffi::tb_mk() }), autocxx::c_int(5));
+        },
+        quote! { generate!("tb_mk") generate!("tb_r") },
+        None,
+        None,
+        None,
+    );
+}
+
 const NAMESPACE_TEMPLATES: &str = indoc! {"
     template <class T> T td_twice(T t) { return t + t; }
     template int td_twice<int>(int);
