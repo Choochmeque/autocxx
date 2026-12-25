@@ -68751,6 +68751,36 @@ fn test_const_class_member_with_deleted_const_rvalue_constructor_deletes_move() 
     run_test("", hdr, quote! {}, &["fx_S5", "fx_DRM", "fx_N"], &[]);
 }
 
+/// Beside a deleted `T(T&&)`, a public `T(const T&&)` is still what a `const`
+/// member's xvalue selects, so the class holding one moves. The two move
+/// constructors share one slot, and the deleted one is not the answer for the
+/// `const` member.
+#[test]
+fn test_const_class_member_moves_through_const_rvalue_constructor_beside_deleted_move() {
+    let hdr = indoc! {"
+    struct fx_CRD {
+        fx_CRD() : x(3) {}
+        fx_CRD(const fx_CRD&&) : x(4) {}
+        fx_CRD(fx_CRD&&) = delete;
+        fx_CRD(const fx_CRD&) = delete;
+        int x;
+    };
+    struct fx_S8 {
+        fx_S8() {}
+        const fx_CRD m;
+    };
+    inline int fx_read_s8(const fx_S8& s) { return s.m.x; }
+    "};
+    let rs = quote! {
+        let s = ffi::fx_S8::new().within_unique_ptr();
+        moveit! {
+            let moved = autocxx::moveit::new::mov(s);
+        }
+        assert_eq!(ffi::fx_read_s8(&moved), autocxx::c_int(4));
+    };
+    run_test("", hdr, rs, &["fx_S8", "fx_CRD", "fx_read_s8"], &[]);
+}
+
 /// The marker and the array layers alternate all the way down for a
 /// multidimensional array, because bindgen folds a const element type into the
 /// array's own constness as well as leaving it on the element. A walk which
