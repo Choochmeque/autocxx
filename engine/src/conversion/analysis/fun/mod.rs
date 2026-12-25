@@ -6027,6 +6027,9 @@ impl<'a> FnAnalyzer<'a> {
         if fun.facts.hidden_elsewhere {
             set_ignore_reason(ConvertErrorFromCpp::HiddenElsewhere);
         }
+        if fun.facts.inline_without_definition {
+            set_ignore_reason(ConvertErrorFromCpp::InlineWithoutDefinition);
+        }
         // As C++ spells them, which is how the condition names them; both
         // spellings where bindgen renamed one for Rust.
         let parameters: Vec<String> = fun

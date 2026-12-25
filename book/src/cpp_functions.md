@@ -478,6 +478,17 @@ override a `consteval` virtual; a class declaring a pure one cannot be
 subclassed from Rust. A Rust subclass of a class with a `consteval` virtual is
 not exercised on MSVC. `constexpr` functions are bound like any other.
 
+## Inline functions the headers do not define
+
+C++ requires an inline function to be defined in every translation unit which
+calls it, and the C++ autocxx generates is one. An inline function or member
+function the headers declare without defining it, `inline void f();`, is
+therefore not bound: the rest of its class is, and the generated code carries
+an explanation where it would have been. Naming one on its own in `generate!`
+is an error saying why. Declared as a constructor, an assignment operator or a
+destructor, it counts as one no generated code can call, as a deleted one
+does. Define the function in a header the `include_cpp!` block includes.
+
 ## Calling conventions
 
 A function, method, constructor or operator declared with a calling convention

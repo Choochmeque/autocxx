@@ -1,0 +1,153 @@
+Subject: Tell a deleted function from an inline one with no definition
+
+`Cursor::is_deleted_function` is a heuristic: an inline function with
+no definition and no `= default`. It says yes to an inline function the
+translation unit declares and never defines, `inline void f();`, which
+is not deleted. The declaration is now read for every function, as it
+already was for a member of a class template: the function is deleted
+where the declaration ends in `delete`, or where a macro wrote its end
+and it cannot be read.
+
+Such a function cannot be called from code compiled in another
+translation unit: C++ requires an inline function to be defined in every
+translation unit which odr-uses it. `LinkageFacts::inline_without_definition`
+reports it beside `hidden_elsewhere`, the other function the translation
+unit declares and code compiled elsewhere cannot link to. A member of a
+class template is not reported, since its body may be deferred.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 3dbd6ec..6391ef6 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -2820,4 +2820,9 @@ pub struct LinkageFacts {
+     /// Whether its symbol has hidden visibility and the translation unit does
+     /// not define it, so that only the binary which defines it can link to it.
+     pub hidden_elsewhere: bool,
++    /// Whether it is an inline function the translation unit declares and
++    /// does not define. C++ requires an inline function to be defined in every
++    /// translation unit which odr-uses it, so code compiled elsewhere cannot
++    /// call it.
++    pub inline_without_definition: bool,
+ }
+diff --git a/clang.rs b/clang.rs
+index 3cc8905..1963a27 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -874,24 +874,33 @@ impl Cursor {
+     /// class template as well as for everything else.
+     ///
+     /// [`Self::is_deleted_function`] is a heuristic - an inline function with
+-    /// no definition and no `= default` - and it says yes to an inline member of
+-    /// a class template whose body clang deferred, which it does by default for
+-    /// the MSVC target, `-fdelayed-template-parsing` being part of MSVC
+-    /// compatibility: the body is not parsed, and is not even in the tokens of
+-    /// the declaration, so there is no definition to find. So for a member or
+-    /// friend of a class template the declaration is read instead.
++    /// no definition and no `= default` - and it says yes to two functions
++    /// which are not deleted. One is an inline function the translation unit
++    /// declares and does not define, `inline void f();`. The other is an inline
++    /// member of a class template whose body clang deferred, which it does by
++    /// default for the MSVC target, `-fdelayed-template-parsing` being part of
++    /// MSVC compatibility: the body is not parsed, and is not even in the
++    /// tokens of the declaration, so there is no definition to find. So the
++    /// declaration is read instead.
+     ///
+     /// Where the declaration cannot be read - a macro wrote part of it - the
+     /// heuristic's answer stands, which errs towards refusing a member rather
+     /// than towards emitting a call to a function C++ deleted.
+     pub(crate) fn is_deleted_function_in_any_context(&self) -> bool {
+-        if !self.is_deleted_function() {
+-            return false;
+-        }
+-        if !self.is_within_a_class_template() {
+-            return true;
+-        }
+-        self.is_deleted_as_written().unwrap_or(true)
++        self.is_deleted_function() &&
++            self.is_deleted_as_written().unwrap_or(true)
++    }
++
++    /// Whether this is an inline function the translation unit declares and
++    /// does not define. C++ requires its definition in every translation unit
++    /// which odr-uses it, so code compiled in another one cannot call it.
++    ///
++    /// Not answered for a member of a class template, whose body clang may
++    /// have deferred: see [`Self::is_deleted_function_in_any_context`].
++    pub(crate) fn is_inline_without_definition(&self) -> bool {
++        self.is_deleted_function() &&
++            !self.is_within_a_class_template() &&
++            self.is_deleted_as_written() == Some(false)
+     }
+ 
+     /// Is the referent a bit field declaration?
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index d0f0d2b..f65e717 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -919,6 +919,7 @@ impl CodeGenerator for Var {
+                 linkage,
+                 is_thread_local: self.is_thread_local(),
+                 hidden_elsewhere: self.is_hidden_elsewhere(),
++                inline_without_definition: false,
+             };
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_linkage(id, facts);
+@@ -7383,6 +7384,7 @@ impl CodeGenerator for Function {
+                 linkage: self.cpp_linkage(),
+                 is_thread_local: false,
+                 hidden_elsewhere: self.is_hidden_elsewhere(),
++                inline_without_definition: self.is_inline_without_definition(),
+             };
+             ctx.options().for_each_callback(|cb| cb.denote_linkage(id, facts));
+         }
+@@ -10603,6 +10605,7 @@ pub(crate) mod utils {
+                             linkage,
+                             is_thread_local: var.is_thread_local(),
+                             hidden_elsewhere: var.is_hidden_elsewhere(),
++                            inline_without_definition: false,
+                         },
+                     );
+                 }
+diff --git a/ir/function.rs b/ir/function.rs
+index d00ad7d..4cf6d59 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -851,6 +851,9 @@ pub(crate) struct Function {
+     /// not define it.
+     hidden_elsewhere: bool,
+ 
++    /// Whether it is inline and the translation unit does not define it.
++    inline_without_definition: bool,
++
+     /// Extra C++ facts autocxx needs.
+     autocxx: AutocxxFuncInfo,
+ }
+@@ -876,6 +879,7 @@ impl Function {
+             linkage,
+             cpp_linkage,
+             hidden_elsewhere: false,
++            inline_without_definition: false,
+             autocxx,
+         }
+     }
+@@ -921,6 +925,11 @@ impl Function {
+         self.hidden_elsewhere
+     }
+ 
++    /// Whether it is inline and the translation unit does not define it.
++    pub(crate) fn is_inline_without_definition(&self) -> bool {
++        self.inline_without_definition
++    }
++
+     /// Get this function's C++ special member kind.
+     pub fn special_member(&self) -> Option<SpecialMemberKind> {
+         self.autocxx.special_member()
+@@ -1950,6 +1959,8 @@ impl ClangSubItemParser for Function {
+             autocxx_info,
+         );
+         function.hidden_elsewhere = cursor.is_hidden_elsewhere();
++        function.inline_without_definition =
++            !defaulted_non_member && cursor.is_inline_without_definition();
+ 
+         Ok(ParseResult::New(function, Some(cursor)))
+     }

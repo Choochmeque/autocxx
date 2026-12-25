@@ -1964,6 +1964,9 @@ impl ParseCallbackResults {
             hidden_elsewhere: self
                 .function_linkage(name)
                 .is_some_and(|facts| facts.hidden_elsewhere),
+            inline_without_definition: self
+                .function_linkage(name)
+                .is_some_and(|facts| facts.inline_without_definition),
         }
     }
 
@@ -4317,6 +4320,7 @@ mod tests {
                         linkage,
                         is_thread_local: false,
                         hidden_elsewhere: false,
+                        inline_without_definition: false,
                     },
                 );
             }

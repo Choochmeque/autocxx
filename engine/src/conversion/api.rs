@@ -2127,6 +2127,10 @@ pub struct FunctionFacts {
     /// Whether its symbol has hidden visibility and the translation unit does
     /// not define it, so that only the binary which defines it can link to it.
     pub(crate) hidden_elsewhere: bool,
+    /// Whether it is inline and the translation unit does not define it. C++
+    /// requires an inline function's definition in every translation unit
+    /// which odr-uses it, the one autocxx generates included.
+    pub(crate) inline_without_definition: bool,
 }
 
 impl Default for FunctionFacts {
@@ -2148,11 +2152,23 @@ impl Default for FunctionFacts {
             cpp_param_names: Vec::new(),
             linkage: None,
             hidden_elsewhere: false,
+            inline_without_definition: false,
         }
     }
 }
 
 impl FunctionFacts {
+    /// `=delete` or `=default`, as code calling the function sees it: an
+    /// inline function the translation unit does not define cannot be called
+    /// from the C++ autocxx generates, as a deleted one cannot.
+    pub(crate) const fn explicitness_for_callers(&self) -> Option<Explicitness> {
+        if self.inline_without_definition {
+            Some(Explicitness::Deleted)
+        } else {
+            self.is_deleted
+        }
+    }
+
     /// Whether the function has no symbol outside the translation unit
     /// defining it: `static` at namespace scope, or in an anonymous namespace.
     /// Only a file including the header can call it.
