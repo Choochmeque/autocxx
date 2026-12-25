@@ -290,6 +290,14 @@ What you get:
   declared inside a class is named after the class: `LOW` in `struct A { enum {
   LOW }; }` is `ffi::A_LOW`. Each one is asked for by that name, as in
   `generate!("A_LOW")`: generating `A` does not bring them.
+* An enum declared inside a class template is one type for every
+  specialization, so it has a constant for an enumerator whose value is the
+  same in each: `b` in `template <class T> struct S { enum E { a = sizeof(T),
+  b = 2 }; };`. An enumerator whose value depends on a template parameter, or
+  on another enumerator, has no constant. Where such an enum has no fixed
+  type and every value is known, its integer type is the one the compiler
+  gives those values outside a template. With MSVC that is always `int`, so an
+  enumerator whose value `int` cannot hold has no constant.
 * The type is generated in your crate, so you can give it methods and traits of
   your own with an `impl ffi::Colour` block.
 

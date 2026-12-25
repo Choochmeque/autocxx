@@ -1,0 +1,263 @@
+Subject: Read the enumerators of an enumeration in a class template
+
+clang computes no value for an enumerator declared in a dependent
+context, and libclang reports zero for each: given
+`template <class T> struct S { enum E { a = sizeof(T), b = 2 }; };` both
+`a` and `b` came out zero. An enumeration in a class template is written
+out once for all of its specializations, so a value is only right where
+every specialization gives the enumerator the same one.
+
+Such an enumerator's value is now what its initializer evaluates to,
+where that is a constant expression depending on no template parameter,
+and the one before it plus one where it has no initializer. Values are
+exact whatever integer type C++ computes them in, so the one after the
+largest `long long` in an `unsigned long long` enumeration is written.
+Where the value depends on a template parameter, or on an enumerator,
+which C++ gives the enumeration's dependent type inside the class, there
+is no value to write and the enumerator is left out, as one without a
+value is anywhere else.
+
+An enumeration with no fixed type has a dependent underlying type in a
+class template. Where every value is known its representation is now the
+type C++ gives those values ([dcl.enum]/7), picked as the compiler picks
+it for an enumeration outside a template: `int` with the Microsoft ABI,
+otherwise four bytes where the values fit, signed where one is negative,
+else eight. Where some value is unknown the representation stays what
+codegen assumes. A value the representation does not hold is left out,
+so no enumerator is written as a literal its type cannot take.
+
+diff --git a/clang.rs b/clang.rs
+index 1963a27..7be7ce4 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -155,6 +155,12 @@ impl Cursor {
+         unsafe { clang_isDeclaration(self.kind()) != 0 }
+     }
+ 
++    /// Is this cursor's referent an expression?
++    pub(crate) fn is_expression(&self) -> bool {
++        // SAFETY: the query reads only the kind value passed in.
++        unsafe { clang_isExpression(self.kind()) != 0 }
++    }
++
+     /// Is this cursor's referent an anonymous record or so?
+     pub(crate) fn is_anonymous(&self) -> bool {
+         unsafe { clang_Cursor_isAnonymous(self.x) != 0 }
+@@ -3976,6 +3982,22 @@ impl EvalResult {
+         Some(value as i64)
+     }
+ 
++    /// The integer this evaluates to, exactly, whether clang computed it
++    /// signed or unsigned.
++    pub(crate) fn as_exact_int(&self) -> Option<i128> {
++        if self.kind() != CXEval_Int {
++            return None;
++        }
++        // SAFETY: `self.x` is a live result of integer kind, which these read.
++        Some(unsafe {
++            if clang_EvalResult_isUnsignedInt(self.x) != 0 {
++                i128::from(clang_EvalResult_getAsUnsigned(self.x))
++            } else {
++                i128::from(clang_EvalResult_getAsLongLong(self.x))
++            }
++        })
++    }
++
+     /// Evaluates the expression as a literal string, that may or may not be
+     /// valid utf-8.
+     pub(crate) fn as_literal_string(&self) -> Option<Vec<u8>> {
+diff --git a/ir/enum_ty.rs b/ir/enum_ty.rs
+index e5c4227..cf8ddcf 100644
+--- a/ir/enum_ty.rs
++++ b/ir/enum_ty.rs
+@@ -4,12 +4,15 @@ use super::super::codegen::EnumVariation;
+ use super::context::{BindgenContext, TypeId};
+ use super::function::Visibility;
+ use crate::callbacks::AttributeFacts;
++use super::int::IntKind;
+ use super::item::Item;
+ use super::ty::{Type, TypeKind};
+ use crate::clang;
++use crate::clang::ABIKind;
+ use crate::ir::annotations::Annotations;
+ use crate::parse::ParseError;
+ use crate::regex_set::RegexSet;
++use std::ops::RangeInclusive;
+ 
+ /// An enum representing custom handling that can be given to a variant.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+@@ -49,6 +52,81 @@ pub(crate) struct Enum {
+     variant_attributes: Vec<(String, AttributeFacts)>,
+ }
+ 
++/// The values of the enumerators of an enumeration declared in a class
++/// template, in order, where every specialization gives them the same one.
++///
++/// clang computes no value for an enumerator in a dependent context, and
++/// libclang reports zero for each. An initializer which is a constant
++/// expression depending on no template parameter gives its value; an
++/// enumerator without one is the one before it plus one, or zero for the
++/// first. `None` where the value depends on a template parameter, or on an
++/// enumerator, which C++ gives the enumeration's dependent type inside the
++/// class: it may differ between specializations. Each value is exact,
++/// whichever integer type C++ computes it in.
++fn values_in_class_template(definition: &clang::Cursor) -> Vec<Option<i128>> {
++    let mut previous: Option<Option<i128>> = None;
++    definition
++        .collect_children()
++        .into_iter()
++        .filter(|child| child.kind() == clang_sys::CXCursor_EnumConstantDecl)
++        .map(|enumerator| {
++            let initializer = enumerator
++                .collect_children()
++                .into_iter()
++                .find(clang::Cursor::is_expression);
++            let value = match (initializer, previous) {
++                (Some(initializer), _) => initializer
++                    .evaluate()
++                    .and_then(|value| value.as_exact_int()),
++                (None, None) => Some(0),
++                (None, Some(value)) => {
++                    value.and_then(|value| value.checked_add(1))
++                }
++            };
++            previous = Some(value);
++            value
++        })
++        .collect()
++}
++
++/// The values an integer of `size` bytes with the given signedness holds, for
++/// sizes up to eight bytes.
++fn integer_range(signed: bool, size: usize) -> Option<RangeInclusive<i128>> {
++    let bits = u32::try_from(size.checked_mul(8)?)
++        .ok()
++        .filter(|bits| (1..=64).contains(bits))?;
++    Some(if signed {
++        let max = (1_i128 << (bits - 1)) - 1;
++        -max - 1..=max
++    } else {
++        0..=(1_i128 << bits) - 1
++    })
++}
++
++/// The underlying type C++ gives an enumeration with no fixed one whose
++/// enumerators have `values` ([dcl.enum]/7), as the compiler picks it for one
++/// outside a template. With the Microsoft ABI that is `int` whatever the
++/// values. Otherwise it is four bytes where every value fits, signed where
++/// one is negative, else eight bytes of the same signedness, and `None` where
++/// neither holds them.
++fn underlying_kind_of(values: &[i128], abi: ABIKind) -> Option<IntKind> {
++    if abi == ABIKind::Microsoft {
++        return Some(IntKind::I32);
++    }
++    let candidates = if values.iter().any(|value| *value < 0) {
++        [IntKind::I32, IntKind::I64]
++    } else {
++        [IntKind::U32, IntKind::U64]
++    };
++    candidates.into_iter().find(|kind| {
++        kind.known_size()
++            .and_then(|size| integer_range(kind.is_signed(), size))
++            .is_some_and(|range| {
++                values.iter().all(|value| range.contains(value))
++            })
++    })
++}
++
+ impl Enum {
+     /// Construct a new `Enum` with the given representation and variants.
+     pub(crate) fn new(
+@@ -104,9 +182,31 @@ impl Enum {
+         // cursor location of the first declaration may be the forward
+         // declaration.
+         let declaration = ty.declaration();
+-        let repr = declaration
+-            .enum_type()
+-            .and_then(|et| Item::from_ty(&et, declaration, None, ctx).ok());
++        let definition = declaration.definition().unwrap_or(declaration);
++        let template_values = definition
++            .is_within_a_class_template()
++            .then(|| values_in_class_template(&definition));
++        // An enumeration with no fixed type has a dependent one in a class
++        // template, which C++ computes from the values where they are known.
++        let computed_kind = template_values
++            .as_deref()
++            .filter(|_| {
++                declaration.enum_type().is_some_and(|et| {
++                    et.canonical_type().kind() == CXType_Dependent
++                })
++            })
++            .and_then(|values| {
++                values.iter().copied().collect::<Option<Vec<_>>>()
++            })
++            .and_then(|values| underlying_kind_of(&values, ctx.abi_kind()));
++        let repr = match computed_kind {
++            Some(kind) => {
++                Some(Item::builtin_type(TypeKind::Int(kind), false, ctx))
++            }
++            None => declaration
++                .enum_type()
++                .and_then(|et| Item::from_ty(&et, declaration, None, ctx).ok()),
++        };
+         let mut variants = vec![];
+ 
+         let variant_ty =
+@@ -131,6 +231,20 @@ impl Enum {
+                 }
+             },
+         );
++        // The values the representation holds. Where there is none, codegen
++        // writes a four-byte signed integer.
++        let representation = variant_ty.map_or_else(
++            || integer_range(true, 4),
++            |ty| match *ty.kind() {
++                TypeKind::Int(ref int_kind) => integer_range(
++                    is_signed,
++                    ty.layout(ctx)
++                        .map(|layout| layout.size)
++                        .or_else(|| int_kind.known_size())?,
++                ),
++                _ => None,
++            },
++        );
+ 
+         let type_name = ty.spelling();
+         let type_name = if type_name.is_empty() {
+@@ -140,14 +254,34 @@ impl Enum {
+         };
+         let type_name = type_name.as_deref();
+ 
+-        let definition = declaration.definition().unwrap_or(declaration);
++        let mut template_values = template_values.map(Vec::into_iter);
+         let mut variant_attributes = Vec::new();
+         definition.visit(|cursor| {
+             if cursor.kind() == CXCursor_EnumConstantDecl {
+                 if let Some(facts) = ctx.attribute_facts(&cursor) {
+                     variant_attributes.push((cursor.spelling(), facts));
+                 }
+-                let value = if is_bool {
++                let value = if let Some(values) = template_values.as_mut() {
++                    // A value the representation does not hold is left out.
++                    values.next().flatten().and_then(|value| {
++                        if is_bool {
++                            Some(EnumVariantValue::Boolean(value != 0))
++                        } else if !representation
++                            .as_ref()
++                            .is_some_and(|range| range.contains(&value))
++                        {
++                            None
++                        } else if is_signed {
++                            i64::try_from(value)
++                                .ok()
++                                .map(EnumVariantValue::Signed)
++                        } else {
++                            u64::try_from(value)
++                                .ok()
++                                .map(EnumVariantValue::Unsigned)
++                        }
++                    })
++                } else if is_bool {
+                     cursor.enum_val_boolean().map(EnumVariantValue::Boolean)
+                 } else if is_signed {
+                     cursor.enum_val_signed().map(EnumVariantValue::Signed)

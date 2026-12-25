@@ -58505,6 +58505,215 @@ fn test_enumerators_sharing_a_value_are_each_bound() {
     );
 }
 
+/// An enumeration declared in a class template is written once for all of its
+/// specializations. An enumerator whose value is the same in each is written
+/// with it; one whose value depends on a template parameter, or on an
+/// enumerator, has no value to write and is left out. libclang reports zero
+/// for every enumerator there.
+#[test]
+fn test_enumerators_in_a_class_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct te_B {
+            enum E { a = sizeof(T), b = 2, c, d = a + 1 };
+            enum class K : int32_t { KA = 3, KB };
+            T t;
+        };
+        typedef te_B<int32_t> te_Bi;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["te_Bi"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                [
+                    "pub const b : Self = root :: te_B_E (2)",
+                    "pub const c : Self = root :: te_B_E (3)",
+                    "pub const KA : Self = root :: te_B_K (3)",
+                    "pub const KB : Self = root :: te_B_K (4)",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            ),
+            make_string_absence_finder(
+                ["pub const a :", "pub const d :"]
+                    .map(str::to_string)
+                    .to_vec(),
+            ),
+        ])),
+        None,
+    );
+}
+
+/// An enumeration with no fixed type in a class template has a dependent
+/// underlying type there, so its representation comes from its values, as for
+/// any enumeration: one past `int` is eight bytes wide except with the
+/// Microsoft ABI, which gives every such enumeration `int` and truncates the
+/// value, so that enumerator is left out. A value the representation does not
+/// hold is never written.
+#[test]
+fn test_enumerator_wider_than_int_in_a_class_template() {
+    let hdr = indoc! {"
+        template <typename T> struct ew_W {
+            enum E { big = 0x100000000ULL };
+            T t;
+        };
+        typedef ew_W<int> ew_Wi;
+        template <typename T> struct ew_M {
+            enum E { lo = 0x80000000U, hi };
+            T t;
+        };
+        typedef ew_M<int> ew_Mi;
+        template <typename T> struct ew_D {
+            enum E { s = sizeof(T), t = 0x100000000LL, u = 4 };
+            T v;
+        };
+        typedef ew_D<int> ew_Di;
+    "};
+    let (present, absent): (&[&str], &[&str]) = if cfg!(target_env = "msvc") {
+        (
+            &[
+                "pub struct ew_W_E (pub :: core :: primitive :: i32)",
+                "pub struct ew_M_E (pub :: core :: primitive :: i32)",
+                "pub const u : Self = root :: ew_D_E (4)",
+            ],
+            &[
+                "pub const big :",
+                "pub const lo :",
+                "pub const hi :",
+                "pub const s :",
+                "pub const t :",
+            ],
+        )
+    } else {
+        (
+            &[
+                "pub const big : Self = root :: ew_W_E (4294967296)",
+                "pub struct ew_W_E (pub :: core :: primitive :: u64)",
+                "pub const lo : Self = root :: ew_M_E (2147483648)",
+                "pub const hi : Self = root :: ew_M_E (2147483649)",
+                "pub struct ew_M_E (pub :: core :: primitive :: u32)",
+                "pub const u : Self = root :: ew_D_E (4)",
+            ],
+            &["pub const s :", "pub const t :"],
+        )
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["ew_Wi", "ew_Mi", "ew_Di"], &[], None),
+        // C4309: MSVC truncates `big` and `t` to `int`, which is the point.
+        make_msvc_warning_scope(&[4309]),
+        Some(make_checks(vec![
+            make_string_finder(present.iter().map(ToString::to_string).collect()),
+            make_string_absence_finder(absent.iter().map(ToString::to_string).collect()),
+        ])),
+        None,
+    );
+}
+
+/// An enumerator without an initializer is the one before it plus one in the
+/// enumeration's own type: in `unsigned long long` that goes past the largest
+/// `long long`.
+#[test]
+fn test_enumerators_past_the_largest_signed_value_in_a_class_template() {
+    let hdr = indoc! {"
+        template <typename T> struct eh_H {
+            enum class E : unsigned long long { a = 0x7fffffffffffffffULL, b, c };
+            T t;
+        };
+        typedef eh_H<int> eh_Hi;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["eh_Hi"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(
+            [
+                "pub const a : Self = root :: eh_H_E (9223372036854775807)",
+                "pub const b : Self = root :: eh_H_E (9223372036854775808)",
+                "pub const c : Self = root :: eh_H_E (9223372036854775809)",
+                "pub struct eh_H_E (pub :: core :: primitive :: u64)",
+            ]
+            .map(str::to_string)
+            .to_vec(),
+        )])),
+        None,
+    );
+}
+
+/// Negative values, a fixed signed type, an enumerator initialized from an
+/// earlier one and an enumeration of a partial specialization. An enumerator
+/// named in an initializer has the enumeration's dependent type there, so the
+/// value it gives is left out. bindgen writes out no partial specialization,
+/// so its enumerators appear nowhere, in particular not in the primary
+/// template's enumeration.
+#[test]
+fn test_enumerators_in_class_templates_of_each_kind() {
+    let hdr = indoc! {"
+        template <typename T> struct ek_N {
+            enum E { n = -5, m };
+            T t;
+        };
+        typedef ek_N<int> ek_Ni;
+        template <typename T> struct ek_F {
+            enum class E : short { p = -3, q };
+            T t;
+        };
+        typedef ek_F<int> ek_Fi;
+        template <typename T> struct ek_R {
+            enum E { b = 2, c = b + 1 };
+            T t;
+        };
+        typedef ek_R<int> ek_Ri;
+        template <typename T, typename U> struct ek_P {
+            enum E { x = 1 };
+            T t;
+        };
+        template <typename T> struct ek_P<T, int> {
+            enum E { y = 7, z };
+            T t;
+        };
+        typedef ek_P<char, int> ek_Pi;
+        typedef ek_P<char, char> ek_Pc;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["ek_Ni", "ek_Fi", "ek_Ri", "ek_Pi", "ek_Pc"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(
+                [
+                    "pub const n : Self = root :: ek_N_E (- 5)",
+                    "pub const m : Self = root :: ek_N_E (- 4)",
+                    "pub struct ek_N_E (pub :: core :: primitive :: i32)",
+                    "pub const p : Self = root :: ek_F_E (- 3)",
+                    "pub const q : Self = root :: ek_F_E (- 2)",
+                    "pub struct ek_F_E (pub :: core :: primitive :: i16)",
+                    "pub const b : Self = root :: ek_R_E (2)",
+                    "pub const x : Self = root :: ek_P_E (1)",
+                ]
+                .map(str::to_string)
+                .to_vec(),
+            ),
+            make_string_absence_finder(
+                ["pub const c :", "pub const y :", "pub const z :"]
+                    .map(str::to_string)
+                    .to_vec(),
+            ),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_typedef_to_enum() {
     let hdr = indoc! {"
