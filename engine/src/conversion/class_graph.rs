@@ -211,13 +211,35 @@ impl Subobjects {
 pub enum MemberLookup {
     /// Neither the class nor any base declares the name.
     Nothing,
-    /// Exactly one class does, however many paths reach it.
+    /// Exactly one base subobject's class does, however many paths reach it.
     Found(QualifiedName),
-    /// More than one class does, so C++ would call the use ambiguous.
-    Ambiguous,
+    /// More than one base subobject's class does, none hiding the others.
+    Ambiguous(Ambiguity),
     /// Lookup reaches a class whose bases are not all seen, which may
     /// declare the name, and finds no ambiguity before it.
     Unknown(Unseen),
+}
+
+impl MemberLookup {
+    /// The one class whose declaration lookup finds, in one base subobject or
+    /// in several.
+    #[must_use]
+    pub const fn one_class(&self) -> Option<&QualifiedName> {
+        match self {
+            Self::Found(class) | Self::Ambiguous(Ambiguity::Subobjects(class)) => Some(class),
+            Self::Nothing | Self::Ambiguous(Ambiguity::Classes) | Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// What a name is ambiguous between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ambiguity {
+    /// The declarations of different classes: C++ rejects any use.
+    Classes,
+    /// Several base subobjects of this class. C++ rejects a use which needs
+    /// an object, and takes one of a static member, a type or an enumerator.
+    Subobjects(QualifiedName),
 }
 
 /// A base a class may hold twice: see
@@ -988,13 +1010,14 @@ impl ClassGraph {
         if found.is_empty() {
             return unseen.map_or(MemberLookup::Nothing, MemberLookup::Unknown);
         }
-        let settled = |one: &QualifiedName| {
-            unseen
-                .clone()
-                .map_or_else(|| MemberLookup::Found(one.clone()), MemberLookup::Unknown)
+        // Where one class declares it, what is not seen may as well.
+        let settled = |one: &QualifiedName, subobjects: usize| match &unseen {
+            Some(unseen) => MemberLookup::Unknown(unseen.clone()),
+            None if subobjects > 1 => MemberLookup::Ambiguous(Ambiguity::Subobjects(one.clone())),
+            None => MemberLookup::Found(one.clone()),
         };
         if let Some(one) = only_class(found.iter()) {
-            return settled(one);
+            return settled(one, found.len());
         }
         // A subobject no virtual base leads to is reached by one path, on which
         // the walk stopped at the first declaration: only a virtual base is
@@ -1020,7 +1043,7 @@ impl ClassGraph {
             .filter(|(_, hidden)| !hidden.is_yes())
             .collect();
         if let Some(one) = only_class(standing.iter().map(|(subobject, _)| *subobject)) {
-            return settled(one);
+            return settled(one, standing.len());
         }
         let maybe_hidden = |(subobject, hidden): &(&Subobject, Answer)| match hidden {
             Answer::Unknown(unseen) => Some(unseen.clone()),
@@ -1037,7 +1060,7 @@ impl ClassGraph {
             });
         match standing.iter().find_map(maybe_hidden) {
             Some(unseen) if !certain => MemberLookup::Unknown(unseen),
-            _ => MemberLookup::Ambiguous,
+            _ => MemberLookup::Ambiguous(Ambiguity::Classes),
         }
     }
 
@@ -1402,8 +1425,8 @@ impl ClassNode {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, BaseEdge, ClassGraph, ClassNode, Held, HeldTwice, Inheritance, InstantiationEdge,
-        MemberLookup, PathStep, Subobjects, UnnamedBases, Unseen, UnseenWhy,
+        Ambiguity, Answer, BaseEdge, ClassGraph, ClassNode, Held, HeldTwice, Inheritance,
+        InstantiationEdge, MemberLookup, PathStep, Subobjects, UnnamedBases, Unseen, UnseenWhy,
     };
     use indexmap::map::IndexMap as HashMap;
     use std::ops::ControlFlow;
@@ -2018,12 +2041,21 @@ mod tests {
             ("R", vec![base("A")]),
             ("D", vec![base("L"), base("R")]),
         ]);
-        // One class however many paths reach it.
-        assert_eq!(look_up(&g, "D", &["A"]), MemberLookup::Found(qn("A")));
-        assert_eq!(look_up(&g, "D", &["L", "R"]), MemberLookup::Ambiguous);
+        // One class, in a subobject on each path.
+        assert_eq!(
+            look_up(&g, "D", &["A"]),
+            MemberLookup::Ambiguous(Ambiguity::Subobjects(qn("A")))
+        );
+        assert_eq!(
+            look_up(&g, "D", &["L", "R"]),
+            MemberLookup::Ambiguous(Ambiguity::Classes)
+        );
         assert_eq!(look_up(&g, "D", &["L"]), MemberLookup::Found(qn("L")));
         // L hides A on one path, and A is still found on the other.
-        assert_eq!(look_up(&g, "D", &["L", "A"]), MemberLookup::Ambiguous);
+        assert_eq!(
+            look_up(&g, "D", &["L", "A"]),
+            MemberLookup::Ambiguous(Ambiguity::Classes)
+        );
     }
 
     /// Two bases sharing a virtual `Top`.
@@ -2061,7 +2093,7 @@ mod tests {
         // Neither side's own declaration hides the other's.
         assert_eq!(
             look_up(&g, "D", &["Top", "L", "R"]),
-            MemberLookup::Ambiguous
+            MemberLookup::Ambiguous(Ambiguity::Classes)
         );
     }
 
@@ -2075,7 +2107,10 @@ mod tests {
             ("Leaves", sides()),
             ("D", vec![base("Leaves"), base("Settles")]),
         ]);
-        assert_eq!(look_up(&g, "Leaves", &["L", "R"]), MemberLookup::Ambiguous);
+        assert_eq!(
+            look_up(&g, "Leaves", &["L", "R"]),
+            MemberLookup::Ambiguous(Ambiguity::Classes)
+        );
         assert_eq!(
             look_up(&g, "D", &["L", "R", "Settles"]),
             MemberLookup::Found(qn("Settles"))
@@ -2088,7 +2123,10 @@ mod tests {
             ("Own", vec![base("Top")]),
             ("Both", vec![base("L"), base("Own")]),
         ]);
-        assert_eq!(look_up(&g, "Both", &["Top", "L"]), MemberLookup::Ambiguous);
+        assert_eq!(
+            look_up(&g, "Both", &["Top", "L"]),
+            MemberLookup::Ambiguous(Ambiguity::Classes)
+        );
     }
 
     #[test]
@@ -2123,7 +2161,10 @@ mod tests {
             MemberLookup::Unknown(unnamed_at("U"))
         );
         // `V` is a base `D` alone names.
-        assert_eq!(look_up(&g, "D", &["U", "V"]), MemberLookup::Ambiguous);
+        assert_eq!(
+            look_up(&g, "D", &["U", "V"]),
+            MemberLookup::Ambiguous(Ambiguity::Classes)
+        );
     }
 
     #[test]
@@ -2169,7 +2210,10 @@ mod tests {
                 ("R", Vec::new()),
                 ("D", order.into_iter().map(base).collect()),
             ]);
-            assert_eq!(look_up(&g, "D", &["L", "R"]), MemberLookup::Ambiguous);
+            assert_eq!(
+                look_up(&g, "D", &["L", "R"]),
+                MemberLookup::Ambiguous(Ambiguity::Classes)
+            );
         }
     }
 

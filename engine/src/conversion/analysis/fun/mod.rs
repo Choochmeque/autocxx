@@ -30,7 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::class_graph::{
-    Answer, ClassGraph, Inheritance, InstantiationEdge, MemberLookup, Unseen,
+    Ambiguity, Answer, ClassGraph, Inheritance, InstantiationEdge, MemberLookup, Unseen,
 };
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
@@ -2937,9 +2937,9 @@ impl<'a> FnAnalyzer<'a> {
                 let found = lookup.find(superclass, &cpp_name);
                 // A pure virtual the superclass inherits unsettled from here
                 // refuses the subclass, and the reason is the hiding.
-                if let (true, MemberLookup::Found(hidden_by), None, None) = (
+                if let (true, Some(hidden_by), None, None) = (
                     is_pure,
-                    &found.lookup,
+                    found.lookup.one_class(),
                     &found.through_using,
                     &found.unfollowed_using,
                 ) {
@@ -2968,7 +2968,7 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 }
                 if !is_pure && !requested {
-                    if matches!(&found.lookup, MemberLookup::Found(found) if found == base) {
+                    if found.lookup.one_class() == Some(base) {
                         if fun.facts.is_final {
                             self.virtuals_not_overridable
                                 .entry(superclass.clone())
@@ -3079,37 +3079,37 @@ impl<'a> FnAnalyzer<'a> {
             is_pure,
             is_final,
         } = *declaration;
-        let refusal = match found.lookup {
+        let refusal = match &found.lookup {
             // Not a base of this superclass, or the name is declared again
             // nearer it.
             MemberLookup::Nothing => return None,
-            MemberLookup::Found(found) if found != *base => return None,
+            lookup if lookup.one_class().is_some_and(|found| found != base) => return None,
             // Where the superclass may not derive from the base at all, the
             // base's declaration is none of its business: a pure virtual it
             // might inherit that way is the abstractness analysis's, which
             // counts the class the graph cannot see among its unread bases,
             // and a request names the method, which settling it answers.
-            MemberLookup::Ambiguous | MemberLookup::Unknown(_)
+            MemberLookup::Ambiguous(Ambiguity::Classes) | MemberLookup::Unknown(_)
                 if !self.class_graph.derives_from(superclass, base).is_yes() =>
             {
                 return None;
             }
-            MemberLookup::Ambiguous => Some(if is_pure {
+            MemberLookup::Ambiguous(Ambiguity::Classes) => Some(if is_pure {
                 ConvertErrorFromCpp::InheritedVirtualAmbiguous(base.to_cpp_name())
             } else {
                 ConvertErrorFromCpp::OverrideInheritedAmbiguous
             }),
             MemberLookup::Unknown(unseen) => {
-                Some(Self::unseen_override_refusal(base, &unseen, is_pure))
+                Some(Self::unseen_override_refusal(base, unseen, is_pure))
             }
-            MemberLookup::Found(_) => {
+            MemberLookup::Found(_) | MemberLookup::Ambiguous(Ambiguity::Subobjects(_)) => {
                 // The superclass numbers its overloads afresh, so a member
                 // there of the Rust name the base gave this one may take that
                 // name, and the trait item would forward to it.
                 let rust_name_is_a_member = match lookup.look_up(superclass, rust_name) {
                     _ if rust_name == cpp_name => false,
                     MemberLookup::Nothing => false,
-                    MemberLookup::Found(_) | MemberLookup::Ambiguous => true,
+                    MemberLookup::Found(_) | MemberLookup::Ambiguous(_) => true,
                     MemberLookup::Unknown(unseen) => {
                         return Some(Err(Self::unseen_override_refusal(base, &unseen, is_pure)))
                     }
@@ -3199,12 +3199,14 @@ impl<'a> FnAnalyzer<'a> {
         }
         match found.lookup {
             MemberLookup::Nothing => override_inherited::Unanswered::Nothing,
-            MemberLookup::Ambiguous => override_inherited::Unanswered::Ambiguous,
+            MemberLookup::Ambiguous(Ambiguity::Classes) => {
+                override_inherited::Unanswered::Ambiguous
+            }
             MemberLookup::Unknown(unseen) => override_inherited::Unanswered::Unknown(unseen),
             MemberLookup::Found(found) if found == *superclass => {
                 override_inherited::Unanswered::Own
             }
-            MemberLookup::Found(found) => {
+            MemberLookup::Found(found) | MemberLookup::Ambiguous(Ambiguity::Subobjects(found)) => {
                 let declares_pure = apis.iter().any(|api| {
                     matches!(
                         api,
@@ -4284,24 +4286,17 @@ impl<'a> FnAnalyzer<'a> {
                 // subobject sitting behind a private one. And the name has to
                 // resolve to the base.
                 if !inherits_name(derived, base, &cpp_name) {
-                    // A diamond: lookup finds the one class, and C++ the call
-                    // ambiguous between its subobjects.
-                    let several = derived != base
-                        && self
-                            .class_graph
-                            .subobjects(derived, base, Inheritance::Any)
-                            .several()
-                            .is_yes()
-                        && matches!(
-                            look_up_member(
-                                &self.class_graph,
-                                &declared_names,
-                                &flat_scope,
-                                derived,
-                                &cpp_name
-                            ),
-                            MemberLookup::Found(found) if found == *base
-                        );
+                    // A diamond whose sides each hold a base of their own.
+                    let several = matches!(
+                        look_up_member(
+                            &self.class_graph,
+                            &declared_names,
+                            &flat_scope,
+                            derived,
+                            &cpp_name
+                        ),
+                        MemberLookup::Ambiguous(Ambiguity::Subobjects(found)) if found == *base
+                    );
                     let original = name.cpp_name_if_present();
                     if several
                         && original.is_none_or(|original| {
