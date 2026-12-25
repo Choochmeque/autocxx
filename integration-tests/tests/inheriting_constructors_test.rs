@@ -410,7 +410,8 @@ fn test_inheriting_constructors_in_namespaces_nested_classes_and_from_templates(
 /// constructor of the class which accepts as many arguments, through a
 /// defaulted one or with a parameter spelled through an alias, a deleted or
 /// private constructor another using-declaration inherits, and one which
-/// copies the class.
+/// copies the class. The base's default constructor is inherited all the same
+/// where the class declares constructors and no default one.
 ///
 /// C++17, for the reason [`test_inheriting_constructors_leaves_out_hidden_and_ambiguous_ones`]
 /// gives.
@@ -438,6 +439,7 @@ fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
         struct ic_Alias : public ic_AliasB {
             using ic_AliasB::ic_AliasB;
             explicit ic_Alias(uint32_t a) : ic_AliasB(a + 100) {}
+            uint32_t get() const { return v; }
         };
         struct ic_Del {
             ic_Del() {}
@@ -471,6 +473,9 @@ fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
         hdr,
         quote! {
             assert_eq!(ffi::ic_Defaulted::new(1, false).within_unique_ptr().get(), 101);
+            assert_eq!(ffi::ic_Defaulted::new1().within_unique_ptr().get(), 0);
+            assert_eq!(ffi::ic_Alias::new(5).within_unique_ptr().get(), 105);
+            assert_eq!(ffi::ic_Alias::new1().within_unique_ptr().get(), 0);
             assert_eq!(ffi::ic_WithDel::new1(2, 3).within_unique_ptr().get(), 6);
             assert_eq!(ffi::ic_WithHid::new1(2, 3).within_unique_ptr().get(), 6);
         },
@@ -488,7 +493,6 @@ fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
         make_cpp17_adder(),
         Some(make_checks(vec![
             make_string_finder(vec![
-                "fn ic_AliasB (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
                 "fn ic_CB (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
                 "each constructor it would inherit takes as many arguments as a constructor \
                  this class declares or another using-declaration in it inherits, or copies \
@@ -496,8 +500,8 @@ fn test_inheriting_constructors_leaves_out_what_construction_may_not_pick() {
                     .to_string(),
             ]),
             make_string_absence_finder(vec![
-                "ic_Defaulted_synthetic_inherited_ctor".to_string(),
-                "ic_Alias_synthetic_inherited_ctor".to_string(),
+                "ic_Defaulted_synthetic_inherited_ctor2".to_string(),
+                "ic_Alias_synthetic_inherited_ctor2".to_string(),
                 "ic_WithDel_synthetic_inherited_ctor2".to_string(),
                 "ic_WithHid_synthetic_inherited_ctor2".to_string(),
                 "ic_Copies_synthetic_inherited_ctor".to_string(),

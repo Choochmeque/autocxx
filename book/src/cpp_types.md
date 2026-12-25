@@ -1575,9 +1575,16 @@ instantiation is described with [instantiation bases](#instantiation-bases-and-u
 `using Base::Base;` gives the class the constructors it inherits, as C++ does:
 each public constructor of `Base` taking arguments other than its copy and move
 constructors, numbered after the class's own, whatever the access of the
-using-declaration itself; `autocxx` inherits none taking no arguments. A class
-inherits what its base inherited in turn, and the base may be named through an
-alias.
+using-declaration itself. A public constructor of `Base` taking no arguments is
+inherited only where the class declares a constructor of its own, a copy or move
+constructor included: otherwise C++ declares the class an implicit default
+constructor, and that is the one used. One which C++ defines as deleted, as
+`Base() = default;` is over a `const` member with no value, is not inherited.
+That is C++17's rule. clang and GCC apply it at earlier standards too, but MSVC
+does not, so for an MSVC target the default constructor is inherited only where
+the headers are parsed as C++17 or later, and the generated C++ must then be
+compiled at that standard as well. A class inherits what its base inherited in turn, and the base may be named
+through an alias.
 
 ```cpp
 struct Base {
