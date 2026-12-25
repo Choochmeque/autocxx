@@ -9,7 +9,7 @@
 //! Which classes derive from which: the bases the POD analysis found for each
 //! class, read once and asked through one set of queries.
 
-use indexmap::map::IndexMap as HashMap;
+use indexmap::{map::IndexMap as HashMap, set::IndexSet};
 use std::{collections::HashSet, convert::Infallible, ops::ControlFlow};
 
 use crate::{
@@ -690,18 +690,14 @@ impl ClassGraph {
         inheritance: Inheritance,
         naming: BaseNaming,
     ) -> Subobjects {
-        let mut found = HashSet::new();
         let walk = SubobjectWalk {
             graph: self,
-            ancestor,
+            is_target: |class: &QualifiedName| class == ancestor,
             inheritance,
             naming,
+            limit: 2,
         };
-        let unseen = walk.gather(
-            (derived, &vec![derived.clone()]),
-            self.classes.len(),
-            &mut found,
-        );
+        let Gathered { found, unseen } = walk.above(derived, &vec![derived.clone()]);
         Subobjects {
             known: found.len(),
             unseen,
@@ -867,14 +863,13 @@ impl ClassGraph {
     /// after the name has been found - a private member of a base still hides
     /// a public member of that base's own base.
     ///
-    /// The one rule left out is domination through a virtual base, which
-    /// would turn some of these `Ambiguous` answers into a class. It says
-    /// nothing wrong, only less: an inherited member left unbound is what
-    /// happened before any of this existed.
+    /// A declaration in a base subobject of another class declaring the name is
+    /// hidden by that class's own, on every path: where bases share a virtual
+    /// base, the one overriding its member dominates it.
     ///
-    /// Where lookup reaches a class whose bases are not all seen and finds no
-    /// ambiguity elsewhere, the answer is `Unknown`: what is behind may
-    /// declare the name.
+    /// Where lookup reaches a class whose bases are not all seen, the answer is
+    /// `Unknown` unless what is behind it could not settle an ambiguity: it may
+    /// declare the name, or make one declaration found hide another.
     #[must_use]
     pub fn look_up_member(
         &self,
@@ -882,48 +877,92 @@ impl ClassGraph {
         naming: BaseNaming,
         declares: impl Fn(&QualifiedName) -> bool,
     ) -> MemberLookup {
-        self.look_up_from(class, naming, &declares, self.classes.len() + 1)
-    }
-
-    // C++ forbids an inheritance cycle, but this graph is what bindgen
-    // reported rather than the compiler's own, so bound the walk by the
-    // number of classes there are: no path can be longer than that.
-    fn look_up_from(
-        &self,
-        class: &QualifiedName,
-        naming: BaseNaming,
-        declares: &impl Fn(&QualifiedName) -> bool,
-        depth: usize,
-    ) -> MemberLookup {
-        if depth == 0 {
-            return MemberLookup::Unknown(Unseen::new(class.clone(), UnseenWhy::Cycle));
-        }
         if declares(class) {
             return MemberLookup::Found(class.clone());
         }
-        let (node, mut unseen) = self.sight_past_typedefs(class);
-        let Some(node) = node else {
-            return unseen.map_or(MemberLookup::Nothing, MemberLookup::Unknown);
+        let walk = SubobjectWalk {
+            graph: self,
+            is_target: declares,
+            inheritance: Inheritance::Any,
+            naming,
+            limit: usize::MAX,
         };
-        let mut found = MemberLookup::Nothing;
-        for base in node.bases.iter().map(|edge| edge.name(naming)) {
-            match self.look_up_from(base, naming, declares, depth - 1) {
-                MemberLookup::Unknown(behind) => {
-                    unseen = unseen.or(Some(behind));
-                }
-                MemberLookup::Nothing => {}
-                // What is not seen may declare the name as well and hide
-                // both, so the walk goes on.
-                declared => {
-                    found = if found == MemberLookup::Nothing || found == declared {
-                        declared
-                    } else {
-                        MemberLookup::Ambiguous
-                    };
-                }
-            }
+        let Gathered { found, unseen } = walk.above(class, &vec![class.clone()]);
+        if found.is_empty() {
+            return unseen.map_or(MemberLookup::Nothing, MemberLookup::Unknown);
         }
-        unseen.map_or(found, MemberLookup::Unknown)
+        let settled = |one: &QualifiedName| {
+            unseen
+                .clone()
+                .map_or_else(|| MemberLookup::Found(one.clone()), MemberLookup::Unknown)
+        };
+        if let Some(one) = only_class(found.iter()) {
+            return settled(one);
+        }
+        // A subobject no virtual base leads to is reached by one path, on which
+        // the walk stopped at the first declaration: only a virtual base is
+        // held by another subobject found, or by one behind what is not seen.
+        let one_path = |subobject: &Subobject| subobject.first() == Some(class);
+        let holds = |outer: &Subobject, inner: &Subobject| {
+            if one_path(inner) {
+                Answer::No
+            } else {
+                self.subobject_holds(outer, inner, naming)
+            }
+        };
+        // The declarations no other is known to hide, and whether one may.
+        let standing: Vec<(&Subobject, Answer)> = found
+            .iter()
+            .map(|inner| {
+                let hidden = any(found
+                    .iter()
+                    .filter(|outer| *outer != inner)
+                    .map(|outer| holds(outer, inner)));
+                (inner, hidden)
+            })
+            .filter(|(_, hidden)| !hidden.is_yes())
+            .collect();
+        if let Some(one) = only_class(standing.iter().map(|(subobject, _)| *subobject)) {
+            return settled(one);
+        }
+        let maybe_hidden = |(subobject, hidden): &(&Subobject, Answer)| match hidden {
+            Answer::Unknown(unseen) => Some(unseen.clone()),
+            _ if one_path(subobject) => None,
+            _ => unseen.clone(),
+        };
+        let certain = standing
+            .iter()
+            .filter(|found| maybe_hidden(found).is_none())
+            .any(|(one, _)| {
+                standing
+                    .iter()
+                    .any(|(other, _)| one.last() != other.last() && holds(one, other) == Answer::No)
+            });
+        match standing.iter().find_map(maybe_hidden) {
+            Some(unseen) if !certain => MemberLookup::Unknown(unseen),
+            _ => MemberLookup::Ambiguous,
+        }
+    }
+
+    /// Whether `inner` is a base subobject of `outer`, both base subobjects of
+    /// one class.
+    fn subobject_holds(&self, outer: &Subobject, inner: &Subobject, naming: BaseNaming) -> Answer {
+        let (Some(outer_class), Some(inner_class)) = (outer.last(), inner.last()) else {
+            return Answer::No;
+        };
+        let walk = SubobjectWalk {
+            graph: self,
+            is_target: |class: &QualifiedName| class == inner_class,
+            inheritance: Inheritance::Any,
+            naming,
+            limit: usize::MAX,
+        };
+        let Gathered { found, unseen } = walk.above(outer_class, outer);
+        if found.contains(inner) {
+            Answer::Yes
+        } else {
+            unseen.map_or(Answer::No, Answer::Unknown)
+        }
     }
 
     /// `class`, then every class it derives from, each once, whatever the
@@ -1085,25 +1124,36 @@ impl ClassGraph {
     }
 }
 
-/// The walk of [`ClassGraph::subobjects`].
-struct SubobjectWalk<'a> {
+/// A walk up the bases of a class gathering base subobjects of the classes
+/// `is_target` accepts, no further up than the first on each path.
+struct SubobjectWalk<'a, T> {
     graph: &'a ClassGraph,
-    ancestor: &'a QualifiedName,
+    is_target: T,
     inheritance: Inheritance,
     naming: BaseNaming,
+    /// How many to stop at.
+    limit: usize,
 }
 
-impl SubobjectWalk<'_> {
-    /// Gathers the `ancestor` subobjects at or above `here`, stopping at two,
-    /// and gives the first class met whose bases are not all seen.
+impl<T: Fn(&QualifiedName) -> bool> SubobjectWalk<'_, T> {
+    /// The subobjects above `from`, which is a class or a base subobject of
+    /// one.
     // C++ forbids an inheritance cycle, but this graph is what bindgen
     // reported rather than the compiler's own, so bound the walk by the
     // number of classes there are: no path can be longer than that.
+    fn above(&self, class: &QualifiedName, from: &Subobject) -> Gathered {
+        let mut found = IndexSet::new();
+        let unseen = self.gather((class, from), self.graph.classes.len() + 1, &mut found);
+        Gathered { found, unseen }
+    }
+
+    /// Gathers the subobjects at or above `here` and gives the first class met
+    /// whose bases are not all seen.
     fn gather(
         &self,
         here: (&QualifiedName, &Subobject),
         depth: usize,
-        found: &mut HashSet<Subobject>,
+        found: &mut IndexSet<Subobject>,
     ) -> Option<Unseen> {
         let (class, subobject) = here;
         if depth == 0 {
@@ -1118,7 +1168,7 @@ impl SubobjectWalk<'_> {
             .iter()
             .filter(|edge| self.inheritance.admits(edge))
         {
-            if found.len() > 1 {
+            if found.len() >= self.limit {
                 break;
             }
             let base = edge.name(self.naming);
@@ -1128,7 +1178,7 @@ impl SubobjectWalk<'_> {
                 subobject.clone()
             };
             through.push(base.clone());
-            if base == self.ancestor {
+            if (self.is_target)(base) {
                 found.insert(through);
             } else {
                 let behind = self.gather((base, &through), depth - 1, found);
@@ -1137,6 +1187,34 @@ impl SubobjectWalk<'_> {
         }
         unseen
     }
+}
+
+/// The class the subobjects are of, where it is one class.
+fn only_class<'a>(subobjects: impl Iterator<Item = &'a Subobject>) -> Option<&'a QualifiedName> {
+    let mut classes = subobjects.filter_map(|subobject| subobject.last());
+    let first = classes.next()?;
+    classes.all(|class| class == first).then_some(first)
+}
+
+/// Whether any answer is yes, unknown where none is but one is not known.
+fn any(answers: impl Iterator<Item = Answer>) -> Answer {
+    let mut any = Answer::No;
+    for answer in answers {
+        match answer {
+            Answer::Yes => return Answer::Yes,
+            Answer::Unknown(_) if any == Answer::No => any = answer,
+            _ => {}
+        }
+    }
+    any
+}
+
+/// What a [`SubobjectWalk`] finds.
+struct Gathered {
+    found: IndexSet<Subobject>,
+    /// The first class met whose bases are not all seen, where there is one:
+    /// then `found` may not be all there are.
+    unseen: Option<Unseen>,
 }
 
 impl ClassNode {
@@ -1810,6 +1888,106 @@ mod tests {
         assert_eq!(look_up(&g, "D", &["L", "A"]), MemberLookup::Ambiguous);
     }
 
+    /// Two bases sharing a virtual `Top`.
+    fn virtual_diamond(also: Vec<(&str, Vec<BaseEdge>)>) -> ClassGraph {
+        let mut classes = vec![
+            ("Top", Vec::new()),
+            ("L", vec![virtually(base("Top"))]),
+            ("R", vec![virtually(base("Top"))]),
+            ("D", vec![base("L"), base("R")]),
+        ];
+        classes.extend(also);
+        graph(classes)
+    }
+
+    #[test]
+    fn a_declaration_dominates_the_one_in_its_shared_virtual_base() {
+        let g = virtual_diamond(vec![
+            ("L2", vec![base("L")]),
+            ("R2", vec![base("R")]),
+            ("D2", vec![base("R2"), base("L2")]),
+        ]);
+        assert_eq!(look_up(&g, "D", &["Top"]), MemberLookup::Found(qn("Top")));
+        assert_eq!(
+            look_up(&g, "D", &["Top", "L"]),
+            MemberLookup::Found(qn("L"))
+        );
+        assert_eq!(
+            look_up(&g, "D2", &["Top", "L"]),
+            MemberLookup::Found(qn("L"))
+        );
+        assert_eq!(
+            look_up(&g, "D2", &["Top", "L", "L2"]),
+            MemberLookup::Found(qn("L2"))
+        );
+        // Neither side's own declaration hides the other's.
+        assert_eq!(
+            look_up(&g, "D", &["Top", "L", "R"]),
+            MemberLookup::Ambiguous
+        );
+    }
+
+    #[test]
+    fn a_declaration_dominates_two_a_base_beside_it_finds_ambiguous() {
+        let sides = || vec![virtually(base("L")), virtually(base("R"))];
+        let g = graph(vec![
+            ("L", Vec::new()),
+            ("R", Vec::new()),
+            ("Settles", sides()),
+            ("Leaves", sides()),
+            ("D", vec![base("Leaves"), base("Settles")]),
+        ]);
+        assert_eq!(look_up(&g, "Leaves", &["L", "R"]), MemberLookup::Ambiguous);
+        assert_eq!(
+            look_up(&g, "D", &["L", "R", "Settles"]),
+            MemberLookup::Found(qn("Settles"))
+        );
+    }
+
+    #[test]
+    fn a_base_held_apart_is_not_dominated() {
+        let g = virtual_diamond(vec![
+            ("Own", vec![base("Top")]),
+            ("Both", vec![base("L"), base("Own")]),
+        ]);
+        assert_eq!(look_up(&g, "Both", &["Top", "L"]), MemberLookup::Ambiguous);
+    }
+
+    #[test]
+    fn what_is_unseen_may_settle_an_ambiguity_between_virtual_bases() {
+        let g = graph_with_unnamed(
+            vec![
+                ("Top", Vec::new()),
+                ("V", vec![virtually(base("Top"))]),
+                ("U", Vec::new()),
+                ("W", Vec::new()),
+                ("D", vec![base("U"), base("V")]),
+                ("E", vec![virtually(base("U")), virtually(base("W"))]),
+                (
+                    "F",
+                    vec![virtually(base("Top")), virtually(base("W")), base("U")],
+                ),
+            ],
+            &["U"],
+        );
+        // `U` may derive from `Top` as well, or from `W`.
+        assert_eq!(
+            look_up(&g, "D", &["U", "Top"]),
+            MemberLookup::Unknown(unnamed_at("U"))
+        );
+        assert_eq!(
+            look_up(&g, "E", &["U", "W"]),
+            MemberLookup::Unknown(unnamed_at("U"))
+        );
+        // Behind `U` may be a class which derives virtually from both.
+        assert_eq!(
+            look_up(&g, "F", &["Top", "W"]),
+            MemberLookup::Unknown(unnamed_at("U"))
+        );
+        // `V` is a base `D` alone names.
+        assert_eq!(look_up(&g, "D", &["U", "V"]), MemberLookup::Ambiguous);
+    }
+
     #[test]
     fn look_up_past_an_unnamed_base_is_unknown() {
         let g = graph_with_unnamed(
@@ -1845,18 +2023,15 @@ mod tests {
     }
 
     #[test]
-    fn what_is_unseen_leaves_two_declarations_unknown() {
-        // A class behind `Blocked` may declare the name too and hide both.
+    fn two_declarations_are_ambiguous_whatever_is_unseen() {
+        // Neither is a virtual base, so nothing behind `Blocked` can hide one.
         for order in [["L", "Blocked", "R"], ["L", "R", "Blocked"]] {
             let g = graph(vec![
                 ("L", Vec::new()),
                 ("R", Vec::new()),
                 ("D", order.into_iter().map(base).collect()),
             ]);
-            assert_eq!(
-                look_up(&g, "D", &["L", "R"]),
-                MemberLookup::Unknown(no_class("Blocked"))
-            );
+            assert_eq!(look_up(&g, "D", &["L", "R"]), MemberLookup::Ambiguous);
         }
     }
 
