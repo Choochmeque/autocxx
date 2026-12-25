@@ -43,12 +43,25 @@ assert_eq!(ffi::VERSION, b"2.1\0");  // &[u8; 4], with its terminating NUL
   [`CStr::from_bytes_with_nul`](https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul)
   unless it holds a NUL of its own. A wide string (`L"..."`, `u"..."`) arrives
   as UTF-8 bytes, not as C++ stores it.
-* A macro may use macros defined before it, as `NEXT` does. One whose value
-  the parser cannot work out does not appear: a macro taking arguments
-  (`#define SQUARE(x) ((x) * (x))`), one with a cast in it
+* A macro may use other macros, as `NEXT` does, also ones defined after it.
+  Their names are replaced by their tokens, as C++ does: with
+  `#define SUM 1 + 2`, `(SUM * 3)` is `7`. One whose expansion is longer than
+  16384 tokens stands as its value instead, as if it were parenthesized, so
+  precedence may differ from C++ where another macro uses it.
+* A macro may use the compiler's own macros and those you pass with `-D` too,
+  as in `#define LARGEST __INT_MAX__`. These give no constants themselves.
+* A macro whose value the parser cannot work out does not appear: one taking
+  arguments (`#define SQUARE(x) ((x) * (x))`), one with a cast in it
   (`#define FLAG ((unsigned char)7)`), `true` and `false`, one naming a
   function, a variable or a type, and one with no value. Give C++ a
   `constexpr` variable or an inline function of that value and bind that.
+* A macro defined more than once has its last definition, for itself and for
+  the macros that use it: `#define LIMIT 1`, `#undef LIMIT`,
+  `#define LIMIT 2` gives `ffi::LIMIT` as `2`. A definition inside a skipped
+  `#if` block does not count.
+* The parser does not see `#undef`. A macro undefined and not defined again
+  keeps its last definition, for itself and for the macros that use it, though
+  C++ code after your headers can no longer use it.
 
 ### `#ifdef`
 
