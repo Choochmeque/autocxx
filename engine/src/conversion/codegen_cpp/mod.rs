@@ -3155,6 +3155,25 @@ impl<'a> CppCodeGenerator<'a> {
                 let true_type = CppName::std("true_type").cpp();
                 let is_same = CppName::std("is_same").cpp();
                 let function = details.original_cpp_name.to_string_for_cpp_generation();
+                // A data member named alone is its declared type to
+                // `decltype`; the reference an accessor returns is that of the
+                // member access as an lvalue expression, which is
+                // parenthesized ([dcl.type.decltype]/1).
+                let returns_reference = match &declared.ty {
+                    syn::Type::Reference(_) => true,
+                    syn::Type::Path(path) => {
+                        crate::conversion::type_helpers::extract_pinned_mutable_reference_type(path)
+                            .is_some()
+                    }
+                    _ => false,
+                };
+                let checked = if returns_reference
+                    && matches!(details.payload, CppFunctionBody::FieldRead(_))
+                {
+                    format!("({underlying_function_call})")
+                } else {
+                    underlying_function_call.clone()
+                };
                 let destructible = match &declared.ty {
                     syn::Type::Path(by_value)
                         if crate::conversion::type_helpers::extract_pinned_mutable_reference_type(
@@ -3197,7 +3216,7 @@ impl<'a> CppCodeGenerator<'a> {
                         )
                     }
                     None => format!(
-                        "static_assert({is_same}<decltype({underlying_function_call}), {expected}>::value, \
+                        "static_assert({is_same}<decltype({checked}), {expected}>::value, \
                          \"autocxx bound the return of {function} as {written}, which is what clang said it was \
                          when it read this header. This compiler gives it another type.\"); {destructible}"
                     ),
