@@ -93,6 +93,17 @@ function whose signature mentions one is refused with an error saying that. A
 `long double` *field* is fine - those bytes are carried around, not passed
 between the languages - though a struct with one cannot be `generate_pod!`.
 
+### Pointer-sized integers
+
+`size_t` and `uintptr_t` are Rust's `usize`, and `ptrdiff_t`, `intptr_t` and
+the POSIX `ssize_t` are `isize`. Each is as wide as a pointer, as the Rust type
+is, on every target. `ssize_t` exists only where the C library declares it,
+which MSVC's does not.
+
+On 32-bit Windows a pointer or reference to one of the signed ones does not
+compile: `cxx` spells `isize` as `SSIZE_T`, which is `long` there, while
+`ptrdiff_t` and `intptr_t` are `int`. Passing one by value works.
+
 ### 128-bit integers
 
 A C++ `__int128` is [`c_i128`](https://docs.rs/autocxx/latest/autocxx/struct.c_i128.html)
