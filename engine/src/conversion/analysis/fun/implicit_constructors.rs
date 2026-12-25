@@ -2568,6 +2568,7 @@ pub(super) fn find_constructors_present(
                 None => true,
                 Some(
                     ExplicitFound::UserDefined(CppVisibility::Public)
+                    | ExplicitFound::InstantiatedOnUse(CppVisibility::Public)
                     | ExplicitFound::Defaulted(CppVisibility::Public),
                 ) => true,
                 Some(_) => false,
