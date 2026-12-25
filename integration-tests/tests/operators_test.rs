@@ -1028,6 +1028,34 @@ fn test_namespace_scope_operator_templates_are_noted() {
     );
 }
 
+/// A hidden friend `operator!=` with no `operator==` beside it is a method of
+/// the class its operands name.
+#[test]
+fn test_hidden_friend_not_equal_is_a_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Unlike {
+            Unlike(int32_t value) : i(value) {}
+            int32_t i;
+            friend bool operator!=(const Unlike& a, const Unlike& b) { return a.i != b.i; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let one = ffi::Unlike::new(1).within_unique_ptr();
+            let other = ffi::Unlike::new(2).within_unique_ptr();
+            assert!(one.operator_ne(&other));
+            assert!(!one.operator_ne(&one));
+        },
+        directives_from_lists(&["Unlike"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
 /// A hidden friend which only an operand of another class could find is
 /// withheld with a note on the class it would be a method of.
 #[test]
