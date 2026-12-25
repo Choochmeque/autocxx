@@ -1,0 +1,94 @@
+Subject: Report a class template's constructors and destructor
+
+`--report-template-member-functions` reports the member functions of a
+class template, constructors and the destructor among them. Recent
+libclang spells a class template's constructor and destructor with the
+template's parameters, `A<T>` and `~A<T>`, and `FunctionSig::from_ty`
+skips a constructor or destructor whose name holds a `<`: that check was
+written for the classes with non-type template parameters, whose
+constructors libclang spelled that way first. So none is reported, and a
+consumer reading the report to find which special members a class
+template declares hears of none.
+
+    template <typename T> struct Box {
+      Box() = default;
+      Box(const Box&) = delete;
+      T t;
+    };
+
+With the option, a member of a class template itself - not one of an
+explicit specialization, which stays as it was - is kept, under the
+class's own name without the argument list: `Box`, and `Box_destructor`
+for the destructor. Nothing is generated for either, as for any other
+member of a class template.
+
+The generated code is unchanged.
+
+diff --git a/ir/function.rs b/ir/function.rs
+index 83b3f9b..7430aa4 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1395,8 +1395,16 @@ impl FunctionSig {
+         // Constructors of non-type template parameter classes for some reason
+         // include the template parameter in their name. Just skip them, since
+         // we don't handle well non-type template parameters anyway.
++        //
++        // Recent libclang spells every class template's constructors and
++        // destructor that way, `A<T>`. `--report-template-member-functions`
++        // keeps them, under the class's own name: nothing is generated for a
++        // member of a class template, and a consumer asking which special
++        // members the template declares has no other way to hear of these.
+         if (kind == CXCursor_Constructor || kind == CXCursor_Destructor) &&
+-            spelling.contains('<')
++            spelling.contains('<') &&
++            !(ctx.options().report_template_member_functions &&
++                is_class_template_member(cursor))
+         {
+             return Err(ParseError::Continue);
+         }
+@@ -1560,7 +1568,7 @@ impl FunctionSig {
+         }
+ 
+         Ok(Self {
+-            name: spelling,
++            name: without_template_arguments(spelling),
+             return_type: ret,
+             argument_types: args,
+             // libclang calls a C function declared without a prototype,
+@@ -1798,6 +1806,13 @@ impl ClangSubItemParser for Function {
+ 
+         let mut name = cursor.spelling();
+         assert!(!name.is_empty(), "Empty function name?");
++        // A class template's constructor or destructor, which libclang
++        // spells with the template's parameters: see `FunctionSig::from_ty`.
++        if matches!(cursor.kind(), CXCursor_Constructor | CXCursor_Destructor) &&
++            is_class_template_member(&cursor)
++        {
++            name = without_template_arguments(name);
++        }
+ 
+         // `operator` and a type, which is no identifier. The type is the
+         // signature's return type, and overloads are numbered as for any
+@@ -2619,3 +2634,22 @@ pub(crate) fn overloaded_operator_function_name(
+         OverloadedOperator::CoAwait => "__bindgen_operator_co_await",
+     }
+ }
++
++/// Whether `cursor` declares a member of a class template itself, as opposed
++/// to one of an explicit specialization or of a class nested in one.
++fn is_class_template_member(cursor: &clang::Cursor) -> bool {
++    matches!(
++        cursor.semantic_parent().kind(),
++        clang_sys::CXCursor_ClassTemplate |
++            clang_sys::CXCursor_ClassTemplatePartialSpecialization
++    )
++}
++
++/// `name` up to the template argument list libclang spells a class
++/// template's constructor and destructor with, `A<T>` or `~A<T>`.
++fn without_template_arguments(mut name: String) -> String {
++    if let Some(start) = name.find('<') {
++        name.truncate(start);
++    }
++    name
++}
