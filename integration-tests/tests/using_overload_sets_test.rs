@@ -284,6 +284,40 @@ fn test_using_declared_overload_set_beside_own_members() {
     );
 }
 
+/// The same where the members take one parameter each: the importer's own hides
+/// the base's of the same parameter type alone, and a call reaches the own one.
+#[test]
+fn test_using_declared_overload_set_hidden_by_parameter_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_HB {
+            int32_t f(int32_t) const { return 1; }
+            int32_t f(double) const { return 3; }
+        };
+        struct uo_HD : uo_HB {
+            uo_HD() {}
+            using uo_HB::f;
+            int32_t f(int32_t) const { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_HD::new().within_unique_ptr();
+            assert_eq!(d.f(0), 2);
+            assert_eq!(d.f1(0.0), 3);
+        },
+        directives_from_lists(&["uo_HD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "`f(int32_t) const`: this class declares a member of the name which may hide it"
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
 /// What the set leaves out on a public base is listed with why, and the rest
 /// is bound, a static member included.
 #[test]
