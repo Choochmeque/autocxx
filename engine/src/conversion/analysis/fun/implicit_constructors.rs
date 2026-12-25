@@ -539,6 +539,7 @@ fn never_copied_or_moved_items_found(name: &ApiName) -> ItemsFound {
         const_move_constructor: None,
         const_rvalue_construction: ConstRvalueConstruction::PicksUncallable,
         move_constructible: false,
+        move_constructible_in_subclass: false,
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: false,
         default_initialization: DefaultInitialization::LeavesUnset,
@@ -619,6 +620,11 @@ pub(super) struct ItemsFound {
     /// type, as `std::is_move_constructible` asks. See
     /// [`is_move_constructible`].
     pub(super) move_constructible: bool,
+
+    /// As [`Self::move_constructible`], asked by a class deriving from this
+    /// one, which may call its protected constructors: whether the
+    /// deriving class's defaulted move constructor can move this base.
+    pub(super) move_constructible_in_subclass: bool,
 
     /// Whether the destructor, or the member which moves one - the move
     /// constructor, or the copy constructor standing in for it - is declared
@@ -889,19 +895,20 @@ impl Caller {
     }
 }
 
-/// Whether `T(std::move(t))` certainly compiles outside the class.
+/// Whether `T(std::move(t))` certainly compiles where `caller` is.
 ///
-/// By a move constructor anyone may call. Otherwise a `T(const T&)` binds the
-/// rvalue, but only where the class declares no move constructor in any form,
-/// since a declared one is selected and whether a `= default`ed one is
+/// By a move constructor the caller may call. Otherwise a `T(const T&)` binds
+/// the rvalue, but only where the class declares no move constructor in any
+/// form, since a declared one is selected and whether a `= default`ed one is
 /// deleted is not known for certain; and only where `copy_serves` says the
-/// copy constructor is certain to be there.
+/// copy constructor is certain to be there for the caller.
 const fn is_move_constructible(
+    caller: Caller,
     move_constructor: SpecialMemberFound,
     move_declared: bool,
     copy_serves: bool,
 ) -> bool {
-    move_constructor.callable_any() || (!move_declared && copy_serves)
+    caller.may_call(move_constructor) || (!move_declared && copy_serves)
 }
 
 /// The class whose declarations are those of `ty`: the template of a
@@ -1009,6 +1016,7 @@ pub(super) fn find_constructors_present(
         const_move_constructor: None,
         const_rvalue_construction: ConstRvalueConstruction::MayCompile,
         move_constructible: false,
+        move_constructible_in_subclass: false,
         moves_or_destroys_deprecated: false,
         // Nothing is known of the members, so nothing says destroying one
         // does nothing.
@@ -1099,18 +1107,34 @@ pub(super) fn find_constructors_present(
             let templates_leave_an_rvalue = own_object_templates
                 .leave_an_rvalue_to_the_copy(declarations, IfUnknown::for_class(*specialization));
             // Whether the class's `T(const T&)` is certain to exist and be
-            // callable: written out, public and taking `const T&`; or implicit
-            // and not deleted, which the rules below decide. A `= default`ed
-            // one may be deleted.
-            let copy_serves_a_move = |const_copy_constructor: SpecialMemberFound| {
-                !copy_slot_takes_volatile.contains(declarations)
-                    && templates_leave_an_rvalue
-                    && match find_explicit(ExplicitKind::ConstCopyConstructor) {
-                        Some(ExplicitFound::UserDefined(CppVisibility::Public)) => true,
-                        None => const_copy_constructor.exists_implicit(),
-                        Some(_) => false,
-                    }
-            };
+            // callable by `caller`: declared taking `const T&`, and either
+            // written out or `= default`ed where the rules below kept it; or
+            // implicit and not deleted, which the same rules decide. Where they
+            // could not run, a `= default`ed one arrives as not present.
+            let copy_serves_a_move =
+                |caller: Caller, const_copy_constructor: SpecialMemberFound| {
+                    !copy_slot_takes_volatile.contains(declarations)
+                        && templates_leave_an_rvalue
+                        && match find_explicit(ExplicitKind::ConstCopyConstructor) {
+                            Some(ExplicitFound::UserDefined(_) | ExplicitFound::Defaulted(_)) => {
+                                caller.may_call(const_copy_constructor)
+                            }
+                            None => const_copy_constructor.exists_implicit(),
+                            Some(_) => false,
+                        }
+                };
+            // `move_constructible` and `move_constructible_in_subclass`.
+            let move_constructible =
+                |caller: Caller,
+                 move_constructor: SpecialMemberFound,
+                 const_copy_constructor: SpecialMemberFound| {
+                    is_move_constructible(
+                        caller,
+                        move_constructor,
+                        find_explicit(ExplicitKind::MoveConstructor).is_some(),
+                        copy_serves_a_move(caller, const_copy_constructor),
+                    )
+                };
             let is_deprecated = |kind: ExplicitKind| {
                 deprecated.contains(&ExplicitType {
                     ty: declarations.clone(),
@@ -1138,6 +1162,7 @@ pub(super) fn find_constructors_present(
                         const_move_constructor: None,
                         const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                         move_constructible: true,
+                        move_constructible_in_subclass: true,
                         moves_or_destroys_deprecated: false,
                         // An enum is an integer with a name on it.
                         destructor_is_trivial: true,
@@ -1151,6 +1176,21 @@ pub(super) fn find_constructors_present(
                 } else {
                     all_items_found.get(qn).cloned()
                 }
+            };
+            // What `ty` has as a base or member, whose class C++ has to move
+            // with it. A copy constructor moves one only where it is known to
+            // be what overload resolution picks.
+            let get_subobject_items_found = |ty: &QualifiedName| {
+                let mut items_found = get_items_found(ty)?;
+                if !own_object_templates.leave_an_rvalue_to_the_copy(
+                    declarations_of(&declared_as, ty),
+                    IfUnknown::NotPicked,
+                ) {
+                    let moves = items_found.move_constructor;
+                    items_found.move_constructible = Caller::Outside.may_call(moves);
+                    items_found.move_constructible_in_subclass = Caller::Subclass.may_call(moves);
+                }
+                Some(items_found)
             };
             // The name of the type a field is declared with, where it has one
             // we could look up. Kept alongside each field's analysis so that
@@ -1297,7 +1337,7 @@ pub(super) fn find_constructors_present(
                 .map_while(|base| {
                     Some((
                         describe_base(base.name(BaseNaming::Reported)),
-                        get_items_found(base.name(BaseNaming::Resolved))?,
+                        get_subobject_items_found(base.name(BaseNaming::Resolved))?,
                     ))
                 })
                 .collect();
@@ -1365,7 +1405,7 @@ pub(super) fn find_constructors_present(
                         }
                         TypeKind::Regular | TypeKind::SubclassHolder(_) => {
                             let ty = ty.as_ref()?;
-                            get_items_found(ty).or_else(|| {
+                            get_subobject_items_found(ty).or_else(|| {
                                 // A specialization's members are the
                                 // template's only where it is instantiated
                                 // from the primary template.
@@ -1395,6 +1435,7 @@ pub(super) fn find_constructors_present(
                             const_move_constructor: None,
                             const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                             move_constructible: true,
+                            move_constructible_in_subclass: true,
                             moves_or_destroys_deprecated: false,
                             // Destroying a pointer does not destroy the
                             // pointee; C++ leaves that to whoever owns it.
@@ -1417,6 +1458,7 @@ pub(super) fn find_constructors_present(
                             const_move_constructor: None,
                             const_rvalue_construction: ConstRvalueConstruction::MayCompile,
                             move_constructible: true,
+                            move_constructible_in_subclass: true,
                             moves_or_destroys_deprecated: false,
                             // As for a pointer: a reference member binds to
                             // something it does not own.
@@ -1494,6 +1536,10 @@ pub(super) fn find_constructors_present(
                                 items_found.const_copy_constructor
                             });
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
+                        items_found.move_constructible =
+                            items_found.move_constructor.callable_any();
+                        items_found.move_constructible_in_subclass =
+                            items_found.move_constructor.callable_subclass();
                     }
                     // A `volatile` field is not its type either, and the
                     // qualifier is stricter than `const`. C++ direct-initializes
@@ -1511,10 +1557,10 @@ pub(super) fn find_constructors_present(
                     // lvalue binds to; [class.copy.ctor]/7 names that spelling
                     // alongside `const M&` for this reason.
                     //
-                    // The move is withdrawn either way. Only a reference whose
-                    // referent is volatile-qualified can bind the xvalue - an
-                    // lvalue reference binds to an rvalue only where it is
-                    // const-qualified and *not* volatile-qualified
+                    // The member's own move is withdrawn either way. Only a
+                    // reference whose referent is volatile-qualified can bind
+                    // the xvalue - an lvalue reference binds to an rvalue only
+                    // where it is const-qualified and *not* volatile-qualified
                     // ([dcl.init.ref]/5.2), so `M(const volatile M&)` does not
                     // take one, and `M(const M&)` and `M(M&&)` drop the
                     // qualifier. An `M(volatile M&&)` would take it and C++ does
@@ -1523,16 +1569,11 @@ pub(super) fn find_constructors_present(
                     // instead. See
                     // `test_volatile_class_member_conservative_where_cpp_keeps_more`.
                     //
-                    // Withdrawing it is not merely conservative. A synthesized
-                    // move emits `std::move`, and where C++ has deleted the move
-                    // constructor that is not an error: a defaulted move
-                    // constructor defined as deleted is excluded from overload
-                    // resolution ([over.match.funcs.general]/9), so the
-                    // expression silently selects the *copy* constructor where
-                    // the class has a usable one. Claiming the move on that
-                    // basis compiles only for as long as the copy survives, and
-                    // a second field with a usable move and a deleted copy
-                    // leaves nothing to select at all.
+                    // That deletes the containing class's move constructor, not
+                    // its move: the class still moves where its own copy
+                    // constructor is callable, which is decided for the whole
+                    // class below. It cannot be decided here, since another
+                    // member may delete that copy.
                     //
                     // Only a member held by value, and only of class type: C++
                     // copies a scalar by reading it, which is the volatile
@@ -1584,6 +1625,8 @@ pub(super) fn find_constructors_present(
                         };
                         items_found.non_const_copy_constructor = SpecialMemberFound::NotPresent;
                         items_found.move_constructor = SpecialMemberFound::NotPresent;
+                        items_found.move_constructible = false;
+                        items_found.move_constructible_in_subclass = false;
                     }
                     let description = match &field_info.instantiated_template {
                         // The type the blob was widened to is not the member's,
@@ -1770,10 +1813,15 @@ pub(super) fn find_constructors_present(
                     // keeps the user-defined one.
                     const_move_constructor: const_move_constructor_here(),
                     const_rvalue_construction: const_rvalue_construction_here(None),
-                    move_constructible: is_move_constructible(
+                    move_constructible: move_constructible(
+                        Caller::Outside,
                         is_explicit(ExplicitKind::MoveConstructor),
-                        find_explicit(ExplicitKind::MoveConstructor).is_some(),
-                        copy_serves_a_move(is_explicit(ExplicitKind::ConstCopyConstructor)),
+                        is_explicit(ExplicitKind::ConstCopyConstructor),
+                    ),
+                    move_constructible_in_subclass: move_constructible(
+                        Caller::Subclass,
+                        is_explicit(ExplicitKind::MoveConstructor),
+                        is_explicit(ExplicitKind::ConstCopyConstructor),
                     ),
                     moves_or_destroys_deprecated: moves_or_destroys_deprecated(is_explicit(
                         ExplicitKind::MoveConstructor,
@@ -2173,31 +2221,53 @@ pub(super) fn find_constructors_present(
                                         ),
                                         (
                                             SpecialMemberKind::MoveConstructor,
-                                            items_found.move_constructor.callable_subclass(),
+                                            items_found.move_constructible_in_subclass,
                                         ),
                                     ]
                                 })
                             })
+                            // A subobject is moved by whatever overload
+                            // resolution picks for an xvalue of it
+                            // ([class.copy.ctor]/14), and the defaulted move
+                            // constructor is deleted only where that is deleted
+                            // or inaccessible (/10.2). One which declares no move
+                            // constructor is moved by its copy constructor, so
+                            // what counts is `move_constructible`, not the move
+                            // constructor alone.
                             .or_else(|| {
                                 first_dependency_lacking(&fields_items_found, |items_found| {
                                     [(
                                         SpecialMemberKind::MoveConstructor,
-                                        items_found.move_constructor.callable_any(),
+                                        items_found.move_constructor.callable_any()
+                                            || items_found.move_constructible,
                                     )]
                                 })
                             });
+                        // One C++ declared and defined as deleted takes no
+                        // part in overload resolution ([over.match.funcs]/9),
+                        // so `std::move` selects the copy constructor and the
+                        // class moves exactly where that is callable.
                         blocker.map_or_else(
                             || (found_as_declared(explicit), None),
-                            // A `= default` move constructor defined as
-                            // deleted takes no part in overload resolution
-                            // ([class.copy.ctor]/10), which then picks a
-                            // declared `T(const T&&)`. Where that one is
-                            // not public no generated code can call it.
+                            // One declared `T(const T&&)` is selected ahead of
+                            // the copy constructor, whatever it is, and one
+                            // taking `const volatile T&` binds to no rvalue.
                             |blocker| match const_move_constructor_here() {
-                                Some(found @ SpecialMemberFound::Explicit(_))
-                                    if is_defaulted(explicit) && found.callable_any() =>
+                                Some(found) if found.callable_any() => (found, None),
+                                // One which is not public may be there after
+                                // all, the blocker being only what is known
+                                // of the member, and is then selected.
+                                None if matches!(
+                                    explicit,
+                                    None | Some(ExplicitFound::Defaulted(CppVisibility::Public))
+                                ) && !const_copy_constructor.is_deleted()
+                                    && !copy_slot_takes_volatile.contains(declarations)
+                                    && own_object_templates.leave_an_rvalue_to_the_copy(
+                                        declarations,
+                                        IfUnknown::NotPicked,
+                                    ) =>
                                 {
-                                    (found, None)
+                                    (const_copy_constructor, None)
                                 }
                                 _ => (blocker.found(), Some(blocker)),
                             },
@@ -2326,10 +2396,15 @@ pub(super) fn find_constructors_present(
                     const_rvalue_construction: const_rvalue_construction_here(Some(
                         const_copy_constructor,
                     )),
-                    move_constructible: is_move_constructible(
+                    move_constructible: move_constructible(
+                        Caller::Outside,
                         move_constructor,
-                        find_explicit(ExplicitKind::MoveConstructor).is_some(),
-                        copy_serves_a_move(const_copy_constructor),
+                        const_copy_constructor,
+                    ),
+                    move_constructible_in_subclass: move_constructible(
+                        Caller::Subclass,
+                        move_constructor,
+                        const_copy_constructor,
                     ),
                     moves_or_destroys_deprecated: moves_or_destroys_deprecated(move_constructor),
                     destructor_is_trivial,
@@ -3418,9 +3493,16 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
             ConstRvalueConstruction::PicksUncallable
         },
         move_constructible: is_move_constructible(
+            Caller::Outside,
             move_constructor,
             false,
             const_copy_constructor.callable_any(),
+        ),
+        move_constructible_in_subclass: is_move_constructible(
+            Caller::Subclass,
+            move_constructor,
+            false,
+            const_copy_constructor.callable_subclass(),
         ),
         moves_or_destroys_deprecated: false,
         destructor_is_trivial: constructor_details.destructor_is_trivial,
