@@ -20,15 +20,18 @@ the translation unit: only the binary defining one can link to it.
  }
 --- a/clang.rs
 +++ b/clang.rs
-@@ -1208,6 +1208,13 @@
+@@ -1208,6 +1208,16 @@
          unsafe { clang_getCursorVisibility(self.x) }
      }
  
 +    /// Whether this cursor's referent has hidden visibility and the
 +    /// translation unit does not define it, so that only the binary which
-+    /// defines it can link to its symbol.
++    /// defines it can link to its symbol. A function defaulted in its class is
++    /// defined there, though it has no body until something uses it.
 +    pub(crate) fn is_hidden_elsewhere(&self) -> bool {
-+        self.visibility() == CXVisibility_Hidden && self.definition().is_none()
++        self.visibility() == CXVisibility_Hidden &&
++            self.definition().is_none() &&
++            !self.is_defaulted_function()
 +    }
 +
      /// Whether this cursor's referent is a variable with thread storage
