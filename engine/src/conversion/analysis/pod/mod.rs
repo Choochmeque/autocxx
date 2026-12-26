@@ -39,7 +39,7 @@ use crate::{
     ParseCallbackResults,
 };
 
-use super::tdef::{TypedefAnalysis, TypedefPhase};
+use super::tdef::{resolve_typedefs, typedef_targets, TypedefAnalysis, TypedefPhase};
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::name_index::{NameIndex, Phase};
 use crate::conversion::parse::cpp_name_parts;
@@ -284,7 +284,10 @@ pub fn analyze_pod_apis(
     let byvalue_checker = ByValueChecker::new_from_apis(&apis, config, parse_callback_results)?;
     // A base class may be a nested type which the user allowlisted by the name
     // C++ gives it; see google/autocxx#1422.
-    let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(Api::name_info));
+    let allowlisted_bases = AllowlistedBases {
+        nested_cpp_names: NestedCppNames::new(config, apis.iter().map(Api::name_info)),
+        typedef_targets: typedef_targets(&apis),
+    };
     let mut extra_apis = ApiVec::new();
     names.forget_items();
     names.note_items(apis.iter(), Phase::Types);
@@ -302,7 +305,7 @@ pub fn analyze_pod_apis(
                 &mut extra_apis,
                 name,
                 details,
-                &nested_cpp_names,
+                &allowlisted_bases,
                 parse_callback_results,
             )
         },
@@ -325,7 +328,7 @@ pub fn analyze_pod_apis(
                 &mut more_extra_apis,
                 name,
                 details,
-                &nested_cpp_names,
+                &allowlisted_bases,
                 parse_callback_results,
             )
         },
@@ -382,13 +385,30 @@ fn analyze_enum(
     Ok(Box::new(std::iter::once(Api::Enum { name, item })))
 }
 
+/// Which bases a class gets an upcast to: those the allowlist names.
+struct AllowlistedBases<'a> {
+    nested_cpp_names: NestedCppNames<'a>,
+    typedef_targets: HashMap<QualifiedName, QualifiedName>,
+}
+
+impl AllowlistedBases<'_> {
+    /// Whether the allowlist names `base`. The upcast is to the class a
+    /// typedef base names, which the allowlist may name either way.
+    fn admits(&self, base: &QualifiedName) -> bool {
+        self.nested_cpp_names.is_on_allowlist(base)
+            || self
+                .nested_cpp_names
+                .is_on_allowlist(&resolve_typedefs(&self.typedef_targets, base))
+    }
+}
+
 fn analyze_struct(
     byvalue_checker: &ByValueChecker,
     type_converter: &mut TypeConverter,
     extra_apis: &mut ApiVec<NullPhase>,
     name: ApiName,
     details: Box<StructDetails>,
-    nested_cpp_names: &NestedCppNames,
+    allowlisted_bases: &AllowlistedBases<'_>,
     parse_callback_results: &ParseCallbackResults,
 ) -> Result<Box<dyn Iterator<Item = Api<PodPhase>>>, ConvertErrorWithContext> {
     let id = name.name.get_final_ident();
@@ -455,7 +475,7 @@ fn analyze_struct(
         .collect();
     let castable_bases = public_bases
         .iter()
-        .filter(|base| nested_cpp_names.is_on_allowlist(base))
+        .filter(|base| allowlisted_bases.admits(base))
         .cloned()
         .collect();
     let virtual_bases = bases

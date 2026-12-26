@@ -30,7 +30,7 @@ use crate::{
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, FuncToConvert, TypeKind},
-        class_graph::{BaseNaming, ClassGraph, InstantiationEdge},
+        class_graph::{ClassGraph, InstantiationEdge},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::convert_apis,
         type_helpers::find_in_paths,
@@ -244,7 +244,7 @@ fn instantiation_virtuals(
 /// own, a base bindgen could not name and a base autocxx has no class for.
 fn unread_bases(graph: &ClassGraph, class: &QualifiedName) -> Vec<String> {
     let mut unread: Vec<String> = graph
-        .bases(class, BaseNaming::Resolved)
+        .bases(class)
         .filter(|base| !graph.holds(base))
         .map(|base| format!("`{}`", base.to_cpp_name()))
         .collect();
@@ -284,11 +284,7 @@ fn derived_from_or_owned(
     let mut found = HashSet::new();
     for api in apis.iter() {
         match api {
-            Api::Struct { name, .. } => found.extend(
-                graph
-                    .castable_bases(&name.name, BaseNaming::Resolved)
-                    .cloned(),
-            ),
+            Api::Struct { name, .. } => found.extend(graph.castable_bases(&name.name).cloned()),
             Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
                 let params = analysis.params.iter().filter_map(|param| match &param.0 {
                     syn::FnArg::Typed(typed) => Some(&*typed.ty),
@@ -344,7 +340,7 @@ struct ResolvedBases<'a> {
 
 impl<'a> ResolvedBases<'a> {
     fn new(api: &'a Api<FnPrePhase3>, graph: &ClassGraph) -> Self {
-        let bases = graph.bases(api.name(), BaseNaming::Resolved).cloned();
+        let bases = graph.bases(api.name()).cloned();
         let deps = api.field_and_base_deps().cloned().chain(bases).collect();
         Self { api, deps }
     }
@@ -426,9 +422,7 @@ fn polymorphic_classes(
                 Api::Struct { name, .. }
                     if !found.contains(&name.name)
                         && graph
-                            .reaches(&name.name, BaseNaming::Resolved, |base| {
-                                found.contains(base)
-                            })
+                            .reaches(&name.name, |base| found.contains(base))
                             .is_yes() =>
                 {
                     Some(name.name.clone())
@@ -446,7 +440,7 @@ fn polymorphic_classes(
             };
             if !destructor_unread.contains_key(&name.name) {
                 let unread = graph
-                    .bases(&name.name, BaseNaming::Resolved)
+                    .bases(&name.name)
                     .find_map(|base| destructor_unread.get(base).cloned());
                 if let Some(unread) = unread {
                     destructor_unread.insert(name.name.clone(), unread);
@@ -683,7 +677,7 @@ pub fn mark_types_abstract(
                 // Which class's pure virtuals these are is a question for the
                 // class the reported name resolves to.
                 let inherited_virtually = base.is_virtual();
-                if let Some(base_cs) = class_states.get(base.name(BaseNaming::Resolved)) {
+                if let Some(base_cs) = class_states.get(base.class()) {
                     // A base's own unsettled pure virtuals reach us through a
                     // shared subobject exactly when we inherit that base
                     // virtually. Ones it already held as shared stay shared,

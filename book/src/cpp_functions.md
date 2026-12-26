@@ -726,8 +726,9 @@ fn main() {
 Several call operators of one class are numbered as
 [overloads](#overloads---and-identifiers-ending-in-digits) are: `call`, `call1`
 and so on, each binding's doc comment saying which one it calls, such as
-``C++: overload `operator()(uint32_t, uint32_t) const`.`` A method the class
-declares under the name `call` keeps it, and the call operators take the
+``C++: overload `operator()(uint32_t, uint32_t) const`.`` A method called
+`call` keeps that name where the class declares it, inherits it from a public
+base or brings it in with a using-declaration. The call operators then take the
 numbered names after it.
 
 The binding takes the receiver as any method does: by `&self` for a `const`

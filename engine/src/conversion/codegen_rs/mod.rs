@@ -21,7 +21,7 @@ mod utils;
 
 use crate::attributes::CarriedAttributes;
 use crate::conversion::analysis::tdef::TypedefAnalysis;
-use crate::conversion::class_graph::{BaseNaming, ClassGraph, HasPodAnalysis, Unseen};
+use crate::conversion::class_graph::{ClassGraph, HasPodAnalysis, Unseen};
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
@@ -238,7 +238,7 @@ where
         .filter_map(|api| match api {
             Api::Struct { name, .. } if !graph.has_unnamed_base(&name.name) => {
                 let unseen = graph
-                    .self_and_ancestors_past(&name.name, BaseNaming::Reported, |class| {
+                    .self_and_ancestors_past(&name.name, |class| {
                         instantiations_described.contains(class)
                     })
                     .unseen?;

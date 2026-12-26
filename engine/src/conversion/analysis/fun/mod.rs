@@ -30,7 +30,7 @@ pub use signature_check::{
 use crate::conversion::access::{AccessGate, Reach};
 use crate::conversion::calling_convention::CallingConvention;
 use crate::conversion::class_graph::{
-    Answer, BaseNaming, ClassGraph, Inheritance, InstantiationEdge, MemberLookup, Unseen,
+    Answer, ClassGraph, Inheritance, InstantiationEdge, MemberLookup, Unseen,
 };
 use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::cpp_name::{ClangSpelling, CppName};
@@ -1104,7 +1104,7 @@ impl<'a> FnAnalyzer<'a> {
                 // twice is; the note left in its place says which it was.
                 |derived, base| {
                     class_graph
-                        .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
+                        .subobjects(derived, base, Inheritance::Any)
                         .exactly_one()
                         .is_yes()
                 },
@@ -2946,11 +2946,7 @@ impl<'a> FnAnalyzer<'a> {
                     // A base the superclass may derive from through a class the
                     // graph cannot see is the abstractness analysis's to judge:
                     // it counts that class among the superclass's unread bases.
-                    if hidden_by != base
-                        && self
-                            .class_graph
-                            .derives_from(superclass, base, BaseNaming::Reported)
-                            .is_yes()
+                    if hidden_by != base && self.class_graph.derives_from(superclass, base).is_yes()
                     {
                         self.inherited_override_refusals
                             .entry(superclass.clone())
@@ -3094,10 +3090,7 @@ impl<'a> FnAnalyzer<'a> {
             // counts the class the graph cannot see among its unread bases,
             // and a request names the method, which settling it answers.
             MemberLookup::Ambiguous | MemberLookup::Unknown(_)
-                if !self
-                    .class_graph
-                    .derives_from(superclass, base, BaseNaming::Reported)
-                    .is_yes() =>
+                if !self.class_graph.derives_from(superclass, base).is_yes() =>
             {
                 return None;
             }
@@ -3170,7 +3163,7 @@ impl<'a> FnAnalyzer<'a> {
     /// virtual member `method`.
     fn instantiation_declaring(&self, superclass: &QualifiedName, method: &str) -> Option<String> {
         self.class_graph
-            .with_unnamed_base_in_ancestry(superclass, BaseNaming::Reported)
+            .with_unnamed_base_in_ancestry(superclass)
             .flat_map(|class| self.class_graph.instantiation_bases(class))
             .map(InstantiationEdge::base)
             .filter(|base| matches!(base.kind, InstantiationKind::Implicit))
@@ -4111,12 +4104,7 @@ impl<'a> FnAnalyzer<'a> {
                 Api::Struct { name, .. } => Some(&name.name),
                 _ => None,
             })
-            .filter(|name| {
-                self.class_graph
-                    .public_bases(name, BaseNaming::Reported)
-                    .next()
-                    .is_some()
-            })
+            .filter(|name| self.class_graph.public_bases(name).next().is_some())
             // A class off the allowlist has its own members discarded, so an
             // imported one would be discarded too; and a generic class and a
             // class standing in for one of cxx's own types each refuse every
@@ -4301,7 +4289,7 @@ impl<'a> FnAnalyzer<'a> {
                     let several = derived != base
                         && self
                             .class_graph
-                            .subobjects(derived, base, Inheritance::Any, BaseNaming::Reported)
+                            .subobjects(derived, base, Inheritance::Any)
                             .several()
                             .is_yes()
                         && matches!(
@@ -7734,8 +7722,11 @@ impl<'a> FnAnalyzer<'a> {
     /// namespace's free functions: a reservation anywhere else moves a
     /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
-        (self.operator_rust_names, self.withheld_operators) =
-            Self::build_operator_rust_names(apis, &self.class_graph);
+        (self.operator_rust_names, self.withheld_operators) = Self::build_operator_rust_names(
+            apis,
+            &self.class_graph,
+            self.parse_callback_results.usings(),
+        );
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
                 let bare = self.ideal_rust_name_of(name, fun);
@@ -7855,9 +7846,9 @@ impl<'a> FnAnalyzer<'a> {
     /// from its target type, a call operator for `call`, a comparison
     /// operator for the name of its comparison, `operator_eq` and the like,
     /// and where that is taken, the first numbered form of it which is free.
-    /// Taken means a name one of the class's other members, or a member of
-    /// one of its bases, gets: its requested name, or the numbered one the
-    /// overload tracker hands an overload of it. Each operator gets a name of
+    /// Taken means a name one of the class's other members, or a member of a
+    /// base which is bound on the class, gets: its requested name, or the
+    /// numbered one the overload tracker hands an overload of it. Each operator gets a name of
     /// its own, so the tracker numbers none of them, and the operators are
     /// left out when the others are counted: a member C++ declared under a
     /// name keeps the name it had before autocxx bound any operator. An
@@ -7873,6 +7864,7 @@ impl<'a> FnAnalyzer<'a> {
     fn build_operator_rust_names(
         apis: &ApiVec<PodPhase>,
         class_graph: &ClassGraph,
+        usings: &UsingIndex,
     ) -> (HashMap<QualifiedName, String>, HashSet<QualifiedName>) {
         let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
         let mut calls: HashMap<QualifiedName, Vec<&QualifiedName>> = HashMap::new();
@@ -7924,16 +7916,45 @@ impl<'a> FnAnalyzer<'a> {
             .iter()
             .map(|(class, requested)| (class, names_given_to(requested)))
             .collect();
-        // A class the graph cannot see past gets no member bound from behind
-        // it, so takes no Rust name there.
-        let taken = |class: &QualifiedName| -> HashSet<String> {
-            class_graph
-                .self_and_ancestors(class, BaseNaming::Reported)
-                .classes
+        // The names a class's using-declarations bring in from its bases.
+        let brought_in = |class: &QualifiedName| -> HashSet<String> {
+            let names: HashSet<&str> = usings
+                .in_class(class)
+                .iter()
+                .filter(|using| matches!(using.visibility, CppVisibility::Public))
+                .filter_map(|using| match usings.introduces(class, using) {
+                    Introduces::Members(name) => Some(name),
+                    Introduces::Constructors => None,
+                })
+                .collect();
+            if names.is_empty() {
+                return HashSet::new();
+            }
+            ClassGraph::walk_up(class, |next| class_graph.bases(next))
                 .into_iter()
-                .filter_map(|class| own.get(class))
-                .flatten()
-                .cloned()
+                .filter(|above| *above != class)
+                .filter_map(|above| requests.get(above))
+                .flat_map(|requested| {
+                    let brought: Vec<String> = requested
+                        .iter()
+                        .filter(|name| names.contains(name.as_str()))
+                        .cloned()
+                        .collect();
+                    names_given_to(&brought)
+                })
+                .collect()
+        };
+        // Only what is bound on the class takes a name there: nothing of a
+        // base which is not public but what a using-declaration brings in,
+        // and nothing from behind a class the graph cannot see past.
+        let taken = |class: &QualifiedName| -> HashSet<String> {
+            ClassGraph::walk_up(class, |next| class_graph.public_bases(next))
+                .into_iter()
+                .flat_map(|next| {
+                    let mut names = brought_in(next);
+                    names.extend(own.get(next).into_iter().flatten().cloned());
+                    names
+                })
                 .collect()
         };
         let mut names = HashMap::new();
@@ -10110,8 +10131,7 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let virtual_bases_held_twice = if self.msvc_target {
-            self.class_graph
-                .virtual_bases_held_twice(BaseNaming::Reported)
+            self.class_graph.virtual_bases_held_twice()
         } else {
             HashMap::new()
         };
@@ -10323,10 +10343,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut inherited = Vec::new();
         let mut notes = Vec::new();
-        for class in self
-            .class_graph
-            .bases_first(all_items_found.keys(), BaseNaming::Reported)
-        {
+        for class in self.class_graph.bases_first(all_items_found.keys()) {
             if self
                 .config
                 .is_on_constructor_blocklist(&class.to_cpp_name())
@@ -10482,7 +10499,7 @@ impl<'a> FnAnalyzer<'a> {
     /// name could clash.
     fn class_and_ancestor_names(&self, class: &QualifiedName) -> HashSet<String> {
         self.class_graph
-            .self_and_ancestors(class, BaseNaming::Reported)
+            .self_and_ancestors(class)
             .classes
             .into_iter()
             .map(|next| next.get_final_item().to_string())
@@ -10608,15 +10625,13 @@ impl<'a> FnAnalyzer<'a> {
         inheritance: Inheritance,
     ) -> Answer {
         self.class_graph
-            .subobjects(derived, ancestor, inheritance, BaseNaming::Reported)
+            .subobjects(derived, ancestor, inheritance)
             .exactly_one()
     }
 
     /// Whether `class` or any class it derives from has a virtual base.
     fn has_virtual_base(&self, class: &QualifiedName) -> Answer {
-        let ancestors = self
-            .class_graph
-            .self_and_ancestors(class, BaseNaming::Reported);
+        let ancestors = self.class_graph.self_and_ancestors(class);
         if ancestors
             .classes
             .into_iter()
@@ -10803,7 +10818,7 @@ fn look_up_member(
     class: &QualifiedName,
     name: &str,
 ) -> MemberLookup {
-    graph.look_up_member(class, BaseNaming::Reported, |class| {
+    graph.look_up_member(class, |class| {
         declared
             .get(class)
             .is_some_and(|declared| declared.contains(name))
@@ -11620,7 +11635,7 @@ fn unanswered_using_notes(
                 // once, and the graph may not be able to count.
                 _ => match using.source_scope.as_ref().map(|source| {
                     class_graph
-                        .subobjects(class, source, Inheritance::Any, BaseNaming::Reported)
+                        .subobjects(class, source, Inheritance::Any)
                         .exactly_one()
                 }) {
                     Some(Answer::Unknown(unseen)) => {
@@ -12526,7 +12541,7 @@ impl FollowSteps for ConstructorSteps<'_> {
         using
             .source_scope
             .clone()
-            .filter(|base| self.0.has_base(class, base, BaseNaming::Reported))
+            .filter(|base| self.0.has_base(class, base))
     }
 }
 

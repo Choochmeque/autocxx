@@ -23,7 +23,7 @@ use crate::{
             TypeKind,
         },
         apivec::ApiVec,
-        class_graph::{Answer, BaseNaming, ClassGraph, Inheritance},
+        class_graph::{Answer, ClassGraph, Inheritance},
         convert_error::{ErrorContext, UnrepresentableMember},
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::FunctionSignatures,
@@ -255,12 +255,7 @@ fn imported_accessor_for(
         Answer::Yes
     } else {
         graph
-            .subobjects(
-                self_ty,
-                &import.declared_in,
-                Inheritance::Any,
-                BaseNaming::Reported,
-            )
+            .subobjects(self_ty, &import.declared_in, Inheritance::Any)
             .exactly_one()
     };
     let not_once = match once {
