@@ -426,8 +426,10 @@ pub const VA_LIST_ADVICE: &str = "va_list is not bound by autocxx on any target.
 /// on x86-64 System V - x86-64 macOS included, where a parameter decays to
 /// `__va_list_tag *` and loses the typedef sugar entirely - and a struct on
 /// AAPCS. Every spelling is listed because recognising only the portable one
-/// would let the ABI decide whether autocxx refuses.
-const VA_LIST_SPELLINGS: [&str; 8] = [
+/// would let the ABI decide whether autocxx refuses. The AAPCS struct is
+/// `std::__va_list`, which libclang 22 hands over through a using-declaration
+/// as `__va_list` at the top level.
+const VA_LIST_SPELLINGS: [&str; 9] = [
     "va_list",
     "__builtin_va_list",
     "__builtin_ms_va_list",
@@ -436,6 +438,7 @@ const VA_LIST_SPELLINGS: [&str; 8] = [
     "__isoc_va_list",
     "__darwin_va_list",
     "__va_list_tag",
+    "__va_list",
 ];
 
 /// Whether this is `va_list` or one of the target-specific types it is an
@@ -656,6 +659,9 @@ mod tests {
             // x86-64 System V, which is what a parameter decays to a pointer
             // to, the typedef having been lost.
             "__va_list_tag",
+            // AAPCS64's `std::__va_list` as libclang 22 reports it through a
+            // using-declaration.
+            "__va_list",
         ] {
             assert!(
                 is_va_list(&QualifiedName::new_from_cpp_name(spelling)),
