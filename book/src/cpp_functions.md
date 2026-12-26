@@ -489,6 +489,10 @@ is an error saying why. Declared as a constructor, an assignment operator or a
 destructor, it counts as one no generated code can call, as a deleted one
 does. Define the function in a header the `include_cpp!` block includes.
 
+A deleted function is never bound, and is noted as deleted, whether or not it
+gives a reason: C++26's `= delete("use g instead")` is a deletion like
+`= delete`.
+
 ## Calling conventions
 
 A function, method, constructor or operator declared with a calling convention

@@ -47121,6 +47121,53 @@ fn test_deleted_function() {
     run_test("", hdr, rs, &["A"], &[]);
 }
 
+/// C++26 lets a deletion give its reason, `= delete("reason")`
+/// ([dcl.fct.def.delete]/1). It is still a deletion, noted as one, and not
+/// taken for an inline function the headers do not define: libclang ends the
+/// declaration at `delete`, before the message. bindgen reads the header as
+/// C++26, where libclang 19 and later parse the message, and the stub of
+/// `dm_parsed_as_cxx26` shows it did; for the C++ compiler, which reads it as
+/// an earlier standard, the header deletes without one.
+#[test]
+fn test_deleted_with_a_message_is_deleted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct dm_S {
+            dm_S() {}
+        #if __cplusplus > 202302L && defined(__cpp_deleted_function)
+            dm_S(const dm_S&) = delete(\"not copied\");
+            void later() = delete(\"call now\" \" instead\");
+            void dm_parsed_as_cxx26() = delete(\"seen\");
+        #else
+            dm_S(const dm_S&) = delete;
+            void later() = delete;
+        #endif
+            uint32_t keep() const { return 4; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_not_impl_any!(ffi::dm_S: autocxx::moveit::CopyNew);
+            let s = ffi::dm_S::new().within_unique_ptr();
+            assert_eq!(s.keep(), 4);
+        },
+        directives_from_lists(&["dm_S"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++2c"]),
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "This function was marked =delete".to_string(),
+                "dm_parsed_as_cxx26".to_string(),
+            ]),
+            make_string_absence_finder(vec![
+                "it is declared inline and the headers do not define it".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_ignore_move_constructor() {
     let hdr = indoc! {"
