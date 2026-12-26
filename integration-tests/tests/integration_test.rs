@@ -69155,6 +69155,296 @@ fn test_const_field_with_initializer_keeps_default_constructor() {
     run_test("", hdr, rs, &["fx_ConstInit", "fx_read_ci"], &[]);
 }
 
+/// A `const` member needs no initializer of its own where default-initializing
+/// its type gives it a value ([class.default.ctor]/2.4): where the type has a
+/// default constructor the C++ source provides, or where each of its members
+/// and bases gives itself one ([dcl.init.general]/7). C++ keeps the default
+/// constructor of each holder below.
+#[test]
+fn test_const_member_of_const_default_constructible_type_keeps_default_constructor() {
+    let hdr = indoc! {"
+        struct cd_C { cd_C() : x(7) {} int x; };
+        struct cd_SC { const cd_C c; };
+        struct cd_D { int x = 11; };
+        struct cd_SD { const cd_D d; };
+        struct cd_P { cd_P(int v = 13) : x(v) {} int x; };
+        struct cd_SP { const cd_P p[2]; };
+        struct cd_B : cd_C {};
+        struct cd_SB { const cd_B b; };
+        struct cd_G { cd_G(); int x; };
+        inline cd_G::cd_G() : x(17) {}
+        struct cd_SG { const cd_G g; };
+        struct cd_N { const cd_D d; int y = 19; };
+        struct cd_SN { const cd_N n; };
+        inline int cd_read_c(const cd_SC& s) { return s.c.x; }
+        inline int cd_read_d(const cd_SD& s) { return s.d.x; }
+        inline int cd_read_p(const cd_SP& s) { return s.p[0].x + s.p[1].x; }
+        inline int cd_read_b(const cd_SB& s) { return s.b.x; }
+        inline int cd_read_g(const cd_SG& s) { return s.g.x; }
+        inline int cd_read_n(const cd_SN& s) { return s.n.d.x + s.n.y; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::cd_read_c(&ffi::cd_SC::new().within_unique_ptr()), autocxx::c_int(7));
+        assert_eq!(ffi::cd_read_d(&ffi::cd_SD::new().within_unique_ptr()), autocxx::c_int(11));
+        assert_eq!(ffi::cd_read_p(&ffi::cd_SP::new().within_unique_ptr()), autocxx::c_int(26));
+        assert_eq!(ffi::cd_read_b(&ffi::cd_SB::new().within_unique_ptr()), autocxx::c_int(7));
+        assert_eq!(ffi::cd_read_g(&ffi::cd_SG::new().within_unique_ptr()), autocxx::c_int(17));
+        assert_eq!(ffi::cd_read_n(&ffi::cd_SN::new().within_unique_ptr()), autocxx::c_int(30));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "cd_SC",
+            "cd_SD",
+            "cd_SP",
+            "cd_SB",
+            "cd_SG",
+            "cd_SN",
+            "cd_read_c",
+            "cd_read_d",
+            "cd_read_p",
+            "cd_read_b",
+            "cd_read_g",
+            "cd_read_n",
+        ],
+        &[],
+    );
+}
+
+/// C++ deletes the default constructor of a class holding a `const` member
+/// with no initializer whose type leaves a member without a value: one with
+/// an implicit or `= default` default constructor and a scalar member with
+/// no initializer, or a base which does. An inaccessible default constructor
+/// deletes it as well, for its own reason. The generated C++ would not
+/// compile had autocxx given any of them a `new()`.
+#[test]
+fn test_const_member_of_type_leaving_a_member_unset_has_no_default_constructor() {
+    let hdr = indoc! {"
+        struct cd_E { int x; };
+        struct cd_SE { const cd_E e; };
+        struct cd_F { cd_F() = default; int x; };
+        struct cd_SF { const cd_F f; };
+        struct cd_Base { int x; };
+        struct cd_Derived : cd_Base { int y = 1; };
+        struct cd_SDer { const cd_Derived d; };
+        class cd_Hidden { cd_Hidden() {} friend struct cd_Friend; };
+        struct cd_SH { const cd_Hidden h; };
+        inline int cd_read_e(const cd_SE& s) { return s.e.x; }
+        inline int cd_read_f(const cd_SF& s) { return s.f.x; }
+        inline int cd_read_der(const cd_SDer& s) { return s.d.y; }
+        inline int cd_size_h(const cd_SH& s) { return static_cast<int>(sizeof(s)); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &[
+                "cd_SE",
+                "cd_SF",
+                "cd_SDer",
+                "cd_SH",
+                "cd_read_e",
+                "cd_read_f",
+                "cd_read_der",
+                "cd_size_h",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_string_finder(
+            ["e", "f", "d"]
+                .iter()
+                .map(|field| {
+                    format!(
+                        "autocxx has not given this type a default constructor, because its \
+                         field `{field}` is `const`, has no default member initializer, and so \
+                         an implicitly declared constructor would have no way to give it its one \
+                         and only value. C++ still declares one where default-initializing the \
+                         field's type gives it a value: where the type has a default constructor \
+                         the C++ source provides, or where each of its members is given a value \
+                         in turn. autocxx could show neither for this field."
+                    )
+                })
+                .chain(std::iter::once(
+                    "C++ gives this type no default constructor, because its `const` field `h` \
+                     of type `cd_Hidden` has no accessible default constructor."
+                        .to_string(),
+                ))
+                .collect(),
+        )),
+        None,
+    );
+}
+
+/// GCC refuses the constructor of a class with a `const` member of an empty
+/// type where another member makes that constructor non-trivial, so such a
+/// holder gets a note: for the type itself, an array of it, one deriving from
+/// it, one holding it and a holder without the other member. A type which sets
+/// something beside the empty part keeps the constructor.
+#[test]
+fn test_const_member_of_type_with_nothing_to_set_has_no_default_constructor() {
+    let hdr = indoc! {"
+        struct ce_Empty {};
+        struct ce_Derived : ce_Empty {};
+        struct ce_Nested { ce_Empty e; };
+        struct ce_D { int x = 11; };
+        struct ce_Beside { ce_D d; ce_Empty e; };
+        struct ce_Poly { virtual int f() const { return 5; } };
+        struct ce_S1 { const ce_Empty direct; int z = 1; };
+        struct ce_S2 { const ce_Empty array[2]; int z = 1; };
+        struct ce_S3 { const ce_Derived derived; int z = 1; };
+        struct ce_S4 { const ce_Nested nested; int z = 1; };
+        struct ce_S5 { const ce_Empty alone; };
+        struct ce_S6 { ce_S5 h; int z = 1; };
+        struct ce_K1 { const ce_Beside b; int z = 2; };
+        struct ce_K2 { const ce_Poly p; int z = 3; };
+        inline int ce_read_k1(const ce_K1& s) { return s.b.d.x + s.z; }
+        inline int ce_read_k2(const ce_K2& s) { return s.p.f() + s.z; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ce_read_k1(&ffi::ce_K1::new().within_unique_ptr()), autocxx::c_int(13));
+            assert_eq!(ffi::ce_read_k2(&ffi::ce_K2::new().within_unique_ptr()), autocxx::c_int(8));
+        },
+        directives_from_lists(
+            &[
+                "ce_S1",
+                "ce_S2",
+                "ce_S3",
+                "ce_S4",
+                "ce_S5",
+                "ce_S6",
+                "ce_K1",
+                "ce_K2",
+                "ce_read_k1",
+                "ce_read_k2",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_string_finder(
+            ["direct", "array", "derived", "nested", "alone"]
+                .iter()
+                .map(|field| {
+                    format!(
+                        "autocxx has not given this type a default constructor, because its \
+                         field `{field}` is `const`"
+                    )
+                })
+                .chain(std::iter::once(
+                    "A type with nothing to give a value to is not counted, because compilers \
+                     differ on it."
+                        .to_string(),
+                ))
+                .collect(),
+        )),
+        None,
+    );
+}
+
+/// Where a member's type is not known, as when it is blocked, nothing shows
+/// that default-initializing the class holding it gives that member a value
+/// ([dcl.init.general]/8), so a `const` member of that class's type keeps the
+/// holder from a default constructor ([class.default.ctor]/2.4).
+#[test]
+fn test_const_member_of_type_with_member_of_unknown_type_has_no_default_constructor() {
+    let hdr = indoc! {"
+        struct cd_X { int n; };
+        struct cd_CX { cd_X x; };
+        struct cd_SX { const cd_CX c; };
+        inline int cd_size_sx(const cd_SX& s) { return static_cast<int>(sizeof(s)); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("cd_CX")
+            generate!("cd_SX")
+            generate!("cd_size_sx")
+            block!("cd_X")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "its field `c` is `const`, has no default member initializer".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The classes of the standard library a type of autocxx's own stands for
+/// have default constructors the library provides, so a `const` member of
+/// one keeps the holder's default constructor; a `const` scalar does not.
+/// bindgen's `vtable_` pointer is no member of the C++ class, so it does not
+/// count against a polymorphic class whose members each have a value.
+#[test]
+fn test_const_member_of_known_or_polymorphic_type_keeps_default_constructor() {
+    let hdr = indoc! {"
+        #include <memory>
+        #include <string>
+        #include <vector>
+        struct cd_SS {
+            const std::string s;
+            const std::unique_ptr<int> p;
+            const std::vector<int> v;
+        };
+        struct cd_V { virtual ~cd_V() = default; int n = 1; };
+        struct cd_SV { const cd_V v; };
+        inline bool cd_ss_empty(const cd_SS& s) { return s.s.empty() && !s.p && s.v.empty(); }
+        inline int cd_read_sv(const cd_SV& s) { return s.v.n; }
+    "};
+    let rs = quote! {
+        assert!(ffi::cd_ss_empty(&ffi::cd_SS::new().within_unique_ptr()));
+        assert_eq!(ffi::cd_read_sv(&ffi::cd_SV::new().within_unique_ptr()), autocxx::c_int(1));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["cd_SS", "cd_SV", "cd_ss_empty", "cd_read_sv"],
+        &[],
+    );
+}
+
+/// Each named bitfield with a default member initializer has a value, and an
+/// unnamed one is no member ([class.bit]/2), so a `const` member of a class
+/// holding only those keeps its holder's default constructor. bindgen's
+/// allocation unit for the bitfields is no member either.
+#[test]
+fn test_const_member_of_type_with_initialized_bitfields_keeps_default_constructor() {
+    let hdr = indoc! {"
+        struct cd_BF {
+            unsigned x : 1 = 0;
+            unsigned : 3;
+            unsigned y : 2 = 1;
+        };
+        struct cd_SBF { const cd_BF c; };
+        inline unsigned cd_read_bf(const cd_SBF& s) { return s.c.y; }
+    "};
+    let rs = quote! {
+        assert_eq!(
+            ffi::cd_read_bf(&ffi::cd_SBF::new().within_unique_ptr()),
+            autocxx::c_uint(1)
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["cd_SBF", "cd_read_bf"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
 /// The same for a reference member: the initializer is what an implicitly
 /// declared constructor binds it to, so there is one.
 #[test]
