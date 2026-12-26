@@ -858,6 +858,37 @@ fn test_no_special_members_through_a_definition_compiled_on_use() {
     );
 }
 
+/// The note a class gets for a member it is not given names a base which is an
+/// instantiation as the header writes it, `uint32_t` staying `uint32_t`.
+#[test]
+fn test_the_note_on_a_base_names_an_instantiation_as_the_header_does() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct sm_NBase { sm_NBase() {} T value; };
+        struct sm_NPlain : sm_NBase<uint32_t> {};
+        struct sm_NNested : sm_NBase<sm_NBase<uint16_t>> {};
+        struct sm_NPointer : sm_NBase<const char*> {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["sm_NPlain", "sm_NNested", "sm_NPointer"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "it uses the default constructor of its base class `sm_NBase<uint32_t>`"
+                    .to_string(),
+                "it does not understand its base class `sm_NBase<sm_NBase<uint16_t>>`".to_string(),
+                "it uses the default constructor of its base class `sm_NBase<const char *>`"
+                    .to_string(),
+            ]),
+            make_string_absence_finder(vec!["unsigned".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// The destructor of a class template is compiled only on use as well, and so
 /// is a virtual member function, which the virtual table names. Either keeps a
 /// class holding an instantiation from having any special member claimed. No
