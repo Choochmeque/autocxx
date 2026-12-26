@@ -1,0 +1,166 @@
+Subject: Resolve va_list named through a using-declaration where it is a pointer
+
+`namespace std { using ::va_list; }` followed by `void f(std::va_list)`
+bound `f` over `char *` on arm64 Apple platforms and on Windows, where
+`va_list` is a typedef for `char *`, while `void f(va_list)` is bound
+over `va_list`. A name a using-declaration introduces was resolved only
+by the declaration of its canonical type. A pointer type has none, so
+the type fell through to its canonical type with the alias lost.
+
+Where the canonical type is a pointer, an alias now matches if it, or an
+alias it is declared through, is one the new callback
+`is_known_pointer_alias` names. Every other alias of a type C++ did not
+declare still falls through: after `typedef uint32_t *P` one stays
+`unsigned int *` and `std::int32_t` stays `int`.
+
+A typedef declared twice is one entity, so its redeclaration does not make
+the name ambiguous.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index aae43d1..73a329f 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -56,6 +56,14 @@ pub trait ParseCallbacks: fmt::Debug {
+         None
+     }
+ 
++    /// Whether a pointer type is known by the name of an alias of it declared
++    /// at the top level, as `va_list` is where it is `char *`. A type written
++    /// through a using-declaration for one then keeps the alias. Any other
++    /// alias of a pointer named that way is read as the pointer.
++    fn is_known_pointer_alias(&self, _name: &str) -> bool {
++        false
++    }
++
+     /// Modify the contents of a macro
+     fn modify_macro(&self, _name: &str, _tokens: &mut Vec<Token>) {}
+ 
+diff --git a/ir/context.rs b/ir/context.rs
+index 0e854f3..564fcda 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -348,6 +348,40 @@ fn names_through_using_declaration(using: &Cursor, name: &str) -> Vec<String> {
+     names
+ }
+ 
++/// Is this an alias of `canonical`, a type C++ did not declare? A parameter's
++/// own `const` is no part of a pointer's pointee or of a builtin's kind.
++fn aliases_undeclared(alias: &Cursor, canonical: &clang::Type) -> bool {
++    let aliased = alias.cur_type().canonical_type();
++    aliased.kind() == canonical.kind() &&
++        aliased.pointee_type() == canonical.pointee_type()
++}
++
++/// Is this declared at the top level, `extern "C"` blocks aside? The
++/// translation unit's own cursor kind is no answer: its number changed in
++/// libclang 15.
++fn is_outside_namespaces_and_classes(cursor: &Cursor) -> bool {
++    use clang_sys::{
++        CXCursor_ClassDecl, CXCursor_ClassTemplate,
++        CXCursor_ClassTemplatePartialSpecialization, CXCursor_Namespace,
++        CXCursor_StructDecl, CXCursor_UnionDecl,
++    };
++    !std::iter::successors(
++        cursor.fallible_semantic_parent(),
++        Cursor::fallible_semantic_parent,
++    )
++    .any(|parent| {
++        matches!(
++            parent.kind(),
++            CXCursor_Namespace |
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_ClassTemplate |
++                CXCursor_ClassTemplatePartialSpecialization
++        )
++    })
++}
++
+ /// A type's name as clang prints it, without its own qualifiers, so that
+ /// `const fx_BU` and `fx_BU` are the one name.
+ ///
+@@ -2762,10 +2796,15 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         // it canonicalizes to and loses the alias, so a parameter written
+         // `StringPtr` binds through the pointee's own type. Telling those from
+         // a definition still being built needs more than the declaration.
++        //
++        // The exception is a pointer whose alias says what it is, as `va_list`
++        // does where it is `char *`: on arm64 Apple platforms and on Windows.
+         let canonical = named.canonical_type();
+         let declaration = canonical.declaration();
+         if !declaration.is_valid() {
+-            return None;
++            return self.using_declared_alias(&candidates, &canonical, |alias| {
++                self.alias_is_known_by_name(alias)
++            });
+         }
+         let mut matches = candidates.iter().filter(|candidate| {
+             candidate.cur_type().canonical_type().declaration() == declaration
+@@ -2778,6 +2817,66 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         matches.next().is_none().then_some(*found)
+     }
+ 
++    /// The one alias among `candidates` of `canonical`, a type C++ did not
++    /// declare, if it or an alias it is declared through is `wanted`.
++    fn using_declared_alias(
++        &self,
++        candidates: &[Cursor],
++        canonical: &clang::Type,
++        wanted: impl Fn(&Cursor) -> bool,
++    ) -> Option<Cursor> {
++        let mut matches = candidates
++            .iter()
++            .filter(|candidate| aliases_undeclared(candidate, canonical));
++        let found = *matches.next()?;
++        // A typedef declared again is still one entity.
++        if matches.any(|other| other.canonical() != found.canonical()) {
++            return None;
++        }
++
++        let mut pending = vec![found];
++        let mut seen = vec![];
++        while let Some(alias) = pending.pop() {
++            if wanted(&alias) {
++                return Some(found);
++            }
++            if seen.contains(&alias) {
++                continue;
++            }
++            seen.push(alias);
++            let Some(aliased) = alias.typedef_type() else {
++                continue;
++            };
++            let declaration = aliased.declaration();
++            if declaration.is_valid() {
++                pending.push(declaration);
++                continue;
++            }
++            // Written through a using-declaration itself, or written out.
++            let named = aliased.named();
++            let named = if named.is_valid() { named } else { aliased };
++            pending.extend(
++                self.using_declared_candidates(&aliased, &named)
++                    .into_iter()
++                    .filter(|candidate| {
++                        aliases_undeclared(candidate, canonical)
++                    }),
++            );
++        }
++        None
++    }
++
++    /// Is this an alias of a pointer which the callbacks know by its name?
++    fn alias_is_known_by_name(&self, alias: &Cursor) -> bool {
++        alias.cur_type().canonical_type().kind() == clang_sys::CXType_Pointer &&
++            is_outside_namespaces_and_classes(alias) &&
++            self.options()
++                .last_callback(|cb| {
++                    cb.is_known_pointer_alias(&alias.spelling()).then_some(())
++                })
++                .is_some()
++    }
++
+     /// Is this the declaration whose own definition is being parsed?
+     ///
+     /// Resolving a type to it would make the type stand for something which

@@ -20,7 +20,7 @@ use crate::conversion::{
 };
 use crate::cpp_operators::CppOperator;
 use crate::types::{
-    make_ident, spelled_without_anonymous_namespaces, strip_bindgen_original_suffix,
+    is_va_list, make_ident, spelled_without_anonymous_namespaces, strip_bindgen_original_suffix,
     AnonymousNamespaces, Namespace, NamespaceSpellings,
 };
 use crate::vendored_bindgen::callbacks::Virtualness;
@@ -2937,6 +2937,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .borrow_mut()
             .macros
             .note(name, None, replacement.iter().map(String::as_str));
+    }
+
+    fn is_known_pointer_alias(&self, name: &str) -> bool {
+        is_va_list(&QualifiedName::new_from_cpp_name(name))
     }
 
     fn include_file(&self, filename: &str) {
