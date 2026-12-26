@@ -1,0 +1,91 @@
+Subject: Strip the markers of Doxygen trailing member comments
+
+A comment written after a member to document it, `int y; ///< The y.`,
+kept the `<` of its marker in the documentation: `///<`, `//!<`, `/**<`
+and `/*!<` came out as `< The y.`. The `<` directly after a comment's
+opening marker is now stripped, and so is the one `!` of `//!`, as it
+already was for `/*!`. The marker holds one `!`, so a `!` after it is
+text, as in `//!!important` or `/**!important */`: every `!` used to be
+stripped. A block comment has one opening marker, so a later line of one
+beginning with `<` or `!` is text: the `!` used to be stripped from each
+line.
+
+diff --git a/ir/comment.rs b/ir/comment.rs
+index a4ba320..61627b5 100644
+--- a/ir/comment.rs
++++ b/ir/comment.rs
+@@ -39,21 +39,46 @@
+ 
+     let lines: Vec<_> = comment
+         .lines()
+-        .map(|l| l.trim().trim_start_matches('/'))
++        .map(|l| {
++            let l = l.trim();
++            strip_member_marker(
++                l.strip_prefix("//!")
++                    .unwrap_or_else(|| l.trim_start_matches('/')),
++            )
++        })
+         .collect();
+     lines.join("\n")
+ }
+ 
++/// Strips the `<` which may follow a comment's opening marker, as in `///<`,
++/// `//!<`, `/**<` and `/*!<`, to document the member the comment follows.
++/// The marker is `//!` or `/*!` with one `!`: a later `!` is text.
++fn strip_member_marker(text: &str) -> &str {
++    text.strip_prefix('<').unwrap_or(text)
++}
++
+ fn preprocess_multi_line(comment: &str) -> String {
+     let comment = comment
+         .trim_start_matches('/')
+         .trim_end_matches('/')
+         .trim_end_matches('*');
+ 
+-    // Strip any potential `*` characters preceding each line.
++    // Strip any potential `*` characters preceding each line, and the
++    // marker after the opening `/**` or `/*!`: a later line is text.
+     let mut lines: Vec<_> = comment
+         .lines()
+-        .map(|line| line.trim().trim_start_matches('*').trim_start_matches('!'))
++        .enumerate()
++        .map(|(index, line)| {
++            let line = line.trim();
++            if index == 0 {
++                strip_member_marker(
++                    line.strip_prefix("*!")
++                        .unwrap_or_else(|| line.trim_start_matches('*')),
++                )
++            } else {
++                line.trim_start_matches('*')
++            }
++        })
+         .skip_while(|line| line.trim().is_empty()) // Skip the first empty lines.
+         .collect();
+ 
+@@ -84,6 +109,24 @@
+     }
+ 
+     #[test]
++    fn strips_the_markers_of_trailing_member_comments() {
++        assert_eq!(preprocess("///< The y."), " The y.");
++        assert_eq!(preprocess("//!< The y."), " The y.");
++        assert_eq!(preprocess("/**< The y. */"), " The y.");
++        assert_eq!(preprocess("/*!< The y. */"), " The y.");
++        assert_eq!(preprocess("///< One\n///< two"), " One\n two");
++        assert_eq!(preprocess("//! hello"), " hello");
++        assert_eq!(preprocess("/// <b>hello</b>"), " <b>hello</b>");
++        assert_eq!(preprocess("/**\n<b>hello</b>\n*/"), "<b>hello</b>");
++        assert_eq!(preprocess("/*!\n * !important\n */"), " !important");
++        assert_eq!(preprocess("/**< One\n * <two> */"), " One\n <two>");
++        assert_eq!(preprocess("///!important"), "!important");
++        assert_eq!(preprocess("//!!important"), "!important");
++        assert_eq!(preprocess("/**!important */"), "!important");
++        assert_eq!(preprocess("/*!!important */"), "!important");
++    }
++
++    #[test]
+     fn processes_multi_lines_correctly() {
+         assert_eq!(preprocess("/**/"), "");
+ 

@@ -1,4 +1,4 @@
-<!-- description: More C++ that autocxx binds: preprocessor #define constants, global variables, static data members, volatile data, string constants and std::function. -->
+<!-- description: More C++ that autocxx binds: #define constants, global variables, static data members, volatile data, string constants, std::function and doc comments. -->
 
 # Other C++ features
 
@@ -587,3 +587,17 @@ standard library the type keeps its name, and the explanation is attached to
 `std::function` itself; a class-scoped `using` alias of it is reported as an
 alias to something which could not be generated, and repeats that thing's own
 explanation.
+
+## Documentation comments
+
+A C++ documentation comment, `///`, `//!`, `/** */` or `/*! */` before a
+declaration, becomes the Rust documentation of its binding. So does one written
+after a data member or enumerator to document it, Doxygen's `///<`, `//!<`,
+`/**<` and `/*!<`, without the `<`:
+
+```cpp
+struct Point {
+    int x; ///< Distance from the left edge.
+    int y; ///< Distance from the top edge.
+};
+```
