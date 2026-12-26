@@ -124,8 +124,10 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("It is declared by {0}, a base of the superclass. A Rust subclass overrides an inherited pure virtual method only where C++ name lookup in the superclass finds it, in a base the superclass reaches through exactly one path, a public one.")]
     InheritedPureVirtual(String),
-    #[error("It is declared by {0}, a base of the superclass. C++ name lookup in the superclass does not find that one declaration: another base declares the name too, or a base is a template instantiation autocxx cannot see into. A Rust subclass overrides an inherited pure virtual method only where the lookup finds it.")]
+    #[error("It is declared by {0}, a base of the superclass. C++ name lookup in the superclass does not find that one declaration: another base declares the name too. A Rust subclass overrides an inherited pure virtual method only where the lookup finds it.")]
     InheritedVirtualAmbiguous(String),
+    #[error("It is declared by {class}, a base of the superclass. C++ name lookup in the superclass, or the paths by which it reaches {class}, pass through {unseen}, so autocxx cannot tell whether the lookup finds that one declaration through one public path. A Rust subclass overrides an inherited pure virtual method only where it can.")]
+    InheritedVirtualUnseen { class: String, unseen: String },
     #[error("It is declared by {class}, a base of the superclass, and C++ name lookup in the superclass does not find it: the member of that name {hidden_by} declares hides it. A Rust subclass overrides an inherited pure virtual method only where the lookup finds it.")]
     InheritedPureVirtualHidden { class: String, hidden_by: String },
     #[error("It is declared by {class}, a base of the superclass. Its Rust name {rust_name} is already the name of another virtual method in the trait a Rust subclass of {superclass} implements, or of another member C++ name lookup finds in {superclass}.")]
@@ -418,8 +420,10 @@ pub enum ConvertErrorFromCpp {
     OverrideInheritedOnlyPure(String),
     #[error("It is declared by {0}, a base of the superclass, as final, and C++ lets no subclass override it.")]
     OverrideInheritedFinal(String),
-    #[error("C++ name lookup in the superclass does not find one declaration of it: two of its bases declare the name, or a base is a template instantiation autocxx cannot see into. An override could not say which it overrides.")]
+    #[error("C++ name lookup in the superclass does not find one declaration of it: two of its bases declare the name. An override could not say which it overrides.")]
     OverrideInheritedAmbiguous,
+    #[error("C++ name lookup in the superclass, or the paths by which it reaches the class declaring it, pass through {0}, so autocxx cannot tell which declaration an override would override, nor that the superclass reaches it through one public path.")]
+    OverrideInheritedUnseen(String),
     #[error("It is declared by {0}, a class template instantiation the superclass inherits from, and autocxx does not let a Rust subclass override what a class inherits from one: bindgen reports the class template's members, not the instantiation's, so autocxx cannot write the signature such an override would have.")]
     OverrideOfInstantiationVirtual(String),
     #[error("C++ name lookup finds it through a private using-declaration in {0}, which a subclass cannot call it through.")]
@@ -815,10 +819,16 @@ pub enum ConvertErrorFromCpp {
         /// The C++ name of the class declaring the member.
         base: String,
     },
-    #[error("This class's using-declaration makes a data member of {base} public here which is not public there, and autocxx writes no accessor for it: this class holds more than one {base} base subobject, which makes reading the member on it ambiguous in C++, or has a base bindgen does not name, such as a template instantiation, so that autocxx cannot count them. Bind a C++ function of your own which takes this class and reads or writes the member in the subobject you mean.")]
+    #[error("This class's using-declaration makes a data member of {base} public here which is not public there, and autocxx writes no accessor for it: this class holds more than one {base} base subobject, which makes reading the member on it ambiguous in C++. Bind a C++ function of your own which takes this class and reads or writes the member in the subobject you mean.")]
     UsingDeclaredMemberOfRepeatedBase {
         /// The C++ name of the class declaring the member.
         base: String,
+    },
+    #[error("This class's using-declaration makes a data member of {base} public here which is not public there, and autocxx writes no accessor for it: {unseen}, so autocxx cannot count its {base} base subobjects, and reading the member on it is ambiguous in C++ where there are more than one. Bind a C++ function of your own which takes this class and reads or writes the member in the subobject you mean.")]
+    UsingDeclaredMemberThroughUnseenBase {
+        /// The C++ name of the class declaring the member.
+        base: String,
+        unseen: String,
     },
     #[error("This class's using-declaration names a member type of {base} which is protected or private there, or declared in a class which is, and autocxx did not generate it as this class's member. It does so where neither class is in a class template, code outside every class can name this class and the member type is written only with types code outside every class can name or autocxx generates as members of such a class. Use the type it stands for where code outside every class can name it, or bind a C++ function of your own which takes this class and uses the type.")]
     UsingDeclaredNonPublicType {
@@ -829,6 +839,12 @@ pub enum ConvertErrorFromCpp {
     UsingDeclarationNotFollowed {
         /// The base's C++ spelling.
         base: String,
+    },
+    #[error("This class's using-declaration names a member of {base} which autocxx does not bind on this class: {unseen}, so autocxx cannot count its {base} base subobjects, and C++ rejects a call through this class where there are more than one. Use it through {base} instead, or bind a C++ function of your own which takes this class and uses it.")]
+    UsingDeclarationThroughUnseenBase {
+        /// The base's C++ spelling.
+        base: String,
+        unseen: String,
     },
     #[error("This member function takes a C++23 explicit object parameter (`this Self& self`), which autocxx does not bind: bindgen reports the object parameter as an ordinary one, and a binding made from that would pass the object twice. Bind a C++ function of your own which takes the class and calls the member there.")]
     ExplicitObjectMemberFunction,

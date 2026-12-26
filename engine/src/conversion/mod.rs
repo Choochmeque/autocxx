@@ -53,7 +53,7 @@ use autocxx_parser::{
     name_matches_directive, DirectiveSpelling, EnumStyle, IncludeCppConfig, UnmatchedDirective,
     CALLBACK, ENUM_STYLE, SMART_POINTER,
 };
-use class_graph::{BaseNaming, ClassGraph};
+use class_graph::{BaseNaming, ClassGraph, Unseen};
 pub(crate) use codegen_cpp::prelude_globals;
 pub(crate) use codegen_cpp::type_to_cpp::{
     nested_abstract_alias_names, unshadowing_alias_names, unshadowing_alias_pattern,
@@ -555,6 +555,7 @@ impl<'a> BridgeConverter<'a> {
                         index: &mut names,
                     },
                 );
+                let unseen_ancestry = codegen_rs::unseen_ancestry(&analyzed_apis);
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is
                 // settled before anything is made of what was analyzed.
@@ -835,6 +836,7 @@ impl<'a> BridgeConverter<'a> {
                         layout_assertions: &layout_assertions,
                         using_reexports: &using_reexports,
                         nested_abstract_aliases: &nested_abstract_aliases,
+                        unseen_ancestry: &unseen_ancestry,
                     },
                 );
                 Ok(CodegenResults {
@@ -952,6 +954,8 @@ pub struct RsCodegenInputs<'a> {
     pub(crate) using_reexports: &'a [analysis::using_reexports::UsingReExport],
     /// See [`CppCodegenInputs::nested_abstract_aliases`].
     pub(crate) nested_abstract_aliases: &'a HashMap<QualifiedName, String>,
+    /// See [`codegen_rs::unseen_ancestry`].
+    pub(crate) unseen_ancestry: &'a HashMap<QualifiedName, Unseen>,
 }
 
 /// What each declaration bound in `apis` other than a function, which

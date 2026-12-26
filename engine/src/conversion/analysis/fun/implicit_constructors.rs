@@ -31,7 +31,7 @@ use crate::{
         },
         api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
-        class_graph::{BaseEdge, BaseNaming, ClassGraph},
+        class_graph::{BaseEdge, BaseNaming, ClassGraph, HeldTwice},
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
     },
@@ -204,6 +204,10 @@ pub enum WhyNoSpecialMember {
     /// base from the source converted to it, which the second subobject makes
     /// ambiguous (C2594).
     VirtualBaseHeldTwiceOnMsvc { base: String },
+    /// As [`Self::VirtualBaseHeldTwiceOnMsvc`], where the class may hold the
+    /// base so. `unseen` is the clause naming the class whose bases are not
+    /// all seen, behind which the second subobject or the virtual base may be.
+    VirtualBaseMayBeHeldTwiceOnMsvc { base: String, unseen: String },
 }
 
 impl WhyNoSpecialMember {
@@ -334,6 +338,14 @@ impl WhyNoSpecialMember {
                  source to `{base}`, which is ambiguous (error C2594). Clang and GCC accept it, \
                  so this applies only where the target is MSVC. A {member} written out in the \
                  C++ source, not as `= default`, is still available."
+            ),
+            Self::VirtualBaseMayBeHeldTwiceOnMsvc { base, unseen } => format!(
+                "autocxx has not given this type a {member}, because the class may hold `{base}` \
+                 both as a virtual base and as a base subobject of its own: {unseen}, so \
+                 autocxx cannot tell. The MSVC compiler rejects the {member} it writes for such \
+                 a class: it converts the source to `{base}`, which is ambiguous (error C2594). \
+                 Clang and GCC accept it, so this applies only where the target is MSVC. A \
+                 {member} written out in the C++ source, not as `= default`, is still available."
             ),
         }
     }
@@ -970,7 +982,7 @@ pub(super) fn find_constructors_present(
     apis: &ApiVec<FnPrePhase1>,
     parse_callback_results: &ParseCallbackResults,
     instantiable_concrete_types: &HashSet<QualifiedName>,
-    virtual_bases_held_twice: &HashMap<QualifiedName, QualifiedName>,
+    virtual_bases_held_twice: &HashMap<QualifiedName, HeldTwice>,
 ) -> HashMap<QualifiedName, ItemsFound> {
     let enums: HashSet<QualifiedName> = apis
         .iter()
@@ -1762,11 +1774,18 @@ pub(super) fn find_constructors_present(
                 )
                 .next()
                 .map(|field| WhyNoSpecialMember::ConstField { field });
-            let virtual_base_held_twice = virtual_bases_held_twice.get(&name.name).map(|base| {
-                WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc {
-                    base: base.to_cpp_name(),
-                }
-            });
+            let virtual_base_held_twice =
+                virtual_bases_held_twice
+                    .get(&name.name)
+                    .map(|held| match &held.unseen {
+                        None => WhyNoSpecialMember::VirtualBaseHeldTwiceOnMsvc {
+                            base: held.base.to_cpp_name(),
+                        },
+                        Some(unseen) => WhyNoSpecialMember::VirtualBaseMayBeHeldTwiceOnMsvc {
+                            base: held.base.to_cpp_name(),
+                            unseen: unseen.describe_from(&name.name),
+                        },
+                    });
 
             // Check that all the bases and field types are known first. This combined with
             // iterating via [`depth_first`] means we can safely search in `items_found` for all of

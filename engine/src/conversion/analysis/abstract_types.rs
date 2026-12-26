@@ -30,7 +30,7 @@ use crate::{
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, FuncToConvert, TypeKind},
-        class_graph::{BaseNaming, ClassGraph, InstantiationEdge, Reach},
+        class_graph::{BaseNaming, ClassGraph, InstantiationEdge},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::convert_apis,
         type_helpers::find_in_paths,
@@ -241,25 +241,31 @@ fn instantiation_virtuals(
 /// The bases of `class` whose members autocxx does not read, described for a
 /// note: a class template specialization other than one instantiated from the
 /// primary template, an instantiation of a template which has bases of its
-/// own, and a base bindgen could not name.
+/// own, a base bindgen could not name and a base autocxx has no class for.
 fn unread_bases(graph: &ClassGraph, class: &QualifiedName) -> Vec<String> {
     let mut unread: Vec<String> = graph
-        .instantiation_bases(class)
-        .iter()
-        .filter(|edge| !edge.holds_no_bases())
-        .map(InstantiationEdge::base)
-        .map(|base| {
-            base.template.as_ref().map_or_else(
-                || {
-                    base.spelling.as_ref().map_or_else(
-                        || "a base class autocxx cannot name".to_string(),
-                        |spelling| format!("`{}`", spelling.as_str()),
-                    )
-                },
-                |template| format!("`{}`", instantiation_spelling(base, template)),
-            )
-        })
+        .bases(class, BaseNaming::Resolved)
+        .filter(|base| !graph.holds(base))
+        .map(|base| format!("`{}`", base.to_cpp_name()))
         .collect();
+    unread.extend(
+        graph
+            .instantiation_bases(class)
+            .iter()
+            .filter(|edge| !edge.holds_no_bases())
+            .map(InstantiationEdge::base)
+            .map(|base| {
+                base.template.as_ref().map_or_else(
+                    || {
+                        base.spelling.as_ref().map_or_else(
+                            || "a base class autocxx cannot name".to_string(),
+                            |spelling| format!("`{}`", spelling.as_str()),
+                        )
+                    },
+                    |template| format!("`{}`", instantiation_spelling(base, template)),
+                )
+            }),
+    );
     if graph.has_other_unnamed_base(class) {
         unread.push("a base class autocxx cannot name".to_string());
     }
@@ -373,11 +379,8 @@ impl HasFieldsAndBases for ResolvedBases<'_> {
 /// template. One whose members autocxx does not read is recorded with the
 /// class, which is then not taken to have no virtual destructor.
 ///
-/// What this can't see is a base outside the APIs - not allowlisted -
-/// which leaves a class whose destructor is virtual looking as though it
-/// isn't. The answer is therefore "no virtual destructor was found", not
-/// "the destructor is not virtual", and everything generated from it says
-/// so.
+/// A base autocxx has no class for is an unread base too: its destructor
+/// may be virtual.
 fn polymorphic_classes(
     apis: &ApiVec<FnPrePhase3>,
     parse_callback_results: &ParseCallbackResults,
@@ -390,9 +393,6 @@ fn polymorphic_classes(
         let Api::Struct { name, .. } = api else {
             continue;
         };
-        if !graph.has_unnamed_base(&name.name) {
-            continue;
-        }
         for template in graph
             .instantiation_bases(&name.name)
             .iter()
@@ -421,11 +421,15 @@ fn polymorphic_classes(
         let derived: Vec<QualifiedName> = apis
             .iter()
             .filter_map(|api| match api {
+                // A class the graph cannot see past is not taken from here:
+                // what is behind it is among its unread bases, below.
                 Api::Struct { name, .. }
                     if !found.contains(&name.name)
-                        && graph.reaches(&name.name, BaseNaming::Resolved, |base| {
-                            found.contains(base)
-                        }) == Reach::Reached =>
+                        && graph
+                            .reaches(&name.name, BaseNaming::Resolved, |base| {
+                                found.contains(base)
+                            })
+                            .is_yes() =>
                 {
                     Some(name.name.clone())
                 }
@@ -658,10 +662,10 @@ pub fn mark_types_abstract(
         {
             // resolve virtuals for a class: start with new pure virtuals in this class
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
+            self_cs
+                .unread_bases
+                .extend(unread_bases(&graph, &name.name));
             if graph.has_unnamed_base(&name.name) {
-                self_cs
-                    .unread_bases
-                    .extend(unread_bases(&graph, &name.name));
                 for virtual_function in
                     instantiation_virtuals(parse_callback_results, &graph, &name.name)
                 {

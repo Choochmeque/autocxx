@@ -23,7 +23,7 @@ use crate::{
             TypeKind,
         },
         apivec::ApiVec,
-        class_graph::{BaseNaming, ClassGraph, Inheritance},
+        class_graph::{Answer, BaseNaming, ClassGraph, Inheritance},
         convert_error::{ErrorContext, UnrepresentableMember},
         name_index::{Entry, Kind, NameIndex, Phase},
         parse::FunctionSignatures,
@@ -251,8 +251,10 @@ fn imported_accessor_for(
     let base = import.declared_in.to_cpp_name();
     // C++ reads the member in the one subobject of its class, which the class
     // has to be on the importer. The importer's own class is one.
-    if *self_ty != import.declared_in
-        && !graph
+    let once = if *self_ty == import.declared_in {
+        Answer::Yes
+    } else {
+        graph
             .subobjects(
                 self_ty,
                 &import.declared_in,
@@ -260,17 +262,22 @@ fn imported_accessor_for(
                 BaseNaming::Reported,
             )
             .exactly_one()
-    {
+    };
+    let not_once = match once {
+        Answer::Yes => None,
+        Answer::No => {
+            Some(ConvertErrorFromCpp::UsingDeclaredMemberOfRepeatedBase { base: base.clone() })
+        }
+        Answer::Unknown(unseen) => {
+            Some(ConvertErrorFromCpp::UsingDeclaredMemberThroughUnseenBase {
+                base: base.clone(),
+                unseen: unseen.describe_from(self_ty),
+            })
+        }
+    };
+    if let Some(err) = not_once {
         let api_name = allocate_accessor_item(self_ty, &import.name, ACCESSOR_ROLE, names);
-        return Some((
-            refusal(
-                self_ty,
-                api_name,
-                &import.name,
-                ConvertErrorFromCpp::UsingDeclaredMemberOfRepeatedBase { base },
-            ),
-            None,
-        ));
+        return Some((refusal(self_ty, api_name, &import.name, err), None));
     }
     let declared = structs
         .get(&import.declared_in)

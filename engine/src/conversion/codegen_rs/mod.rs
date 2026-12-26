@@ -20,6 +20,8 @@ pub mod unqualify;
 mod utils;
 
 use crate::attributes::CarriedAttributes;
+use crate::conversion::analysis::tdef::TypedefAnalysis;
+use crate::conversion::class_graph::{BaseNaming, ClassGraph, HasPodAnalysis, Unseen};
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
@@ -207,6 +209,46 @@ pub fn emitted_method_names(
     results
 }
 
+/// For each class whose own bases bindgen named but whose ancestry reaches a
+/// class the graph does not see all the bases of, the first such class. Name
+/// lookup through the class meets it on the way to any inherited name it does
+/// not settle first, which then binds nothing.
+///
+/// Taken from the classes functions were analyzed among: garbage collection
+/// drops a base which is not generated, whose inherited members are bound.
+pub(crate) fn unseen_ancestry<P>(apis: &ApiVec<P>) -> HashMap<QualifiedName, Unseen>
+where
+    P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>,
+    P::StructAnalysis: HasPodAnalysis,
+{
+    let graph = ClassGraph::of(apis);
+    // Each base of such a class bindgen does not name is an instantiation
+    // `instantiable!` binds, whose members the class reaches as its own.
+    let instantiations_described: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, analysis, .. } => {
+                let uses = &analysis.pod().instantiation_base_uses;
+                (!uses.uses.is_empty() && uses.claims_special_members()).then_some(&name.name)
+            }
+            _ => None,
+        })
+        .collect();
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, .. } if !graph.has_unnamed_base(&name.name) => {
+                let unseen = graph
+                    .self_and_ancestors_past(&name.name, BaseNaming::Reported, |class| {
+                        instantiations_described.contains(class)
+                    })
+                    .unseen?;
+                Some((name.name.clone(), unseen))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The types a function's by-value return is constructed into Rust storage
 /// for, by placement.
 fn constructed_into_rust_storage(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
@@ -380,6 +422,8 @@ pub struct RsCodeGenerator<'a> {
     modules: HashSet<QualifiedName>,
     /// See [`constructed_into_rust_storage`].
     constructed_into_rust_storage: HashSet<QualifiedName>,
+    /// See [`unseen_ancestry`].
+    unseen_ancestry: &'a HashMap<QualifiedName, Unseen>,
     /// See [`crate::conversion::RsCodegenInputs::using_reexports`].
     using_reexports: &'a [UsingReExport],
 }
@@ -426,6 +470,7 @@ impl<'a> RsCodeGenerator<'a> {
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
             modules: namespaces_of(&all_apis),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
+            unseen_ancestry: inputs.unseen_ancestry,
             using_reexports: inputs.using_reexports,
         };
         c.rs_codegen(all_apis)
@@ -1922,6 +1967,15 @@ impl<'a> RsCodeGenerator<'a> {
                          instantiation. The class's own members are bound. A C++ function taking \
                          this class can reach an inherited one for Rust.",
                         describe_instantiation_bases(&instantiation_bases)
+                    )));
+                } else if let Some(unseen) = self.unseen_ancestry.get(&name) {
+                    doc_attrs.extend(make_doc_attrs(&format!(
+                        "These bindings may leave out members this class inherits: its bases \
+                         reach {}. Where C++ name lookup for an inherited name passes through \
+                         that class, autocxx cannot tell which member a call through this class \
+                         reaches, and binds none. The class's own members are bound. A C++ \
+                         function taking this class can reach an inherited one for Rust.",
+                        unseen.describe()
                     )));
                 }
                 if constructors.abstract_without_virtual_destructor {
@@ -6773,6 +6827,7 @@ mod map_surface_tests {
             function_value_types: HashSet::new(),
             modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            unseen_ancestry: &Default::default(),
             using_reexports: &[],
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
@@ -6909,6 +6964,7 @@ mod map_surface_tests {
         let no_iterables = Iterables::default();
         let memberless = indexmap::IndexMap::new();
         let no_layout_assertions = indexmap::IndexMap::new();
+        let no_unseen_ancestry = indexmap::IndexMap::new();
         let generator = |exception_classes| RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -6934,6 +6990,7 @@ mod map_surface_tests {
             function_value_types: HashSet::new(),
             modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            unseen_ancestry: &no_unseen_ancestry,
             using_reexports: &[],
         };
         let none = ExceptionClasses::default();
@@ -7043,6 +7100,7 @@ mod map_surface_tests {
             function_value_types: HashSet::new(),
             modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
+            unseen_ancestry: &Default::default(),
             using_reexports: &[],
         };
         let (_, items) = generator.generate_exception_classes();

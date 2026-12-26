@@ -16,7 +16,7 @@ use indexmap::set::IndexSet as HashSet;
 use super::{look_up_member, FnPrePhase1, MemberLookup};
 use crate::conversion::api::{Api, NestedCppNames};
 use crate::conversion::apivec::ApiVec;
-use crate::conversion::class_graph::ClassGraph;
+use crate::conversion::class_graph::{ClassGraph, Unseen};
 use crate::conversion::convert_error::ConvertErrorFromCpp;
 use crate::conversion::using_index::{MemberImport, UsingIndex};
 use crate::types::QualifiedName;
@@ -207,6 +207,8 @@ pub enum Unanswered {
     /// cannot follow to one base.
     UnfollowedUsing(QualifiedName),
     Ambiguous,
+    /// Lookup reaches a class whose bases the graph does not all see.
+    Unknown(Unseen),
     /// Declared by a class template instantiation among the bases, spelled
     /// as C++ spells it.
     ThroughInstantiation(String),
@@ -334,6 +336,9 @@ impl Requests {
                             ConvertErrorFromCpp::OverrideInheritedNotFound(superclass.to_cpp_name())
                         }
                         Unanswered::Ambiguous => ConvertErrorFromCpp::OverrideInheritedAmbiguous,
+                        Unanswered::Unknown(unseen) => {
+                            ConvertErrorFromCpp::OverrideInheritedUnseen(unseen.describe())
+                        }
                         Unanswered::ThroughInstantiation(base) => {
                             ConvertErrorFromCpp::OverrideOfInstantiationVirtual(base)
                         }
