@@ -45,6 +45,7 @@ mod specialization_members;
 use specialization_members::{class_entries, template_declarations, ClassEntries, ClassEntry};
 
 use super::{
+    instantiated_template,
     overload_ambiguity::{ParamPassing, ReferenceKind},
     special_member_to_string, ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind,
     TraitMethodKind,
@@ -978,6 +979,23 @@ pub(super) fn find_constructors_present(
         specialization_bases,
         templates,
     } = class_entries(apis, &graph, parse_callback_results);
+    // The templates of `instantiable!` types too, each once however many
+    // instantiate it.
+    let templates: Vec<QualifiedName> = templates
+        .into_iter()
+        .chain(apis.iter().filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                rs_definition,
+                cpp_definition,
+                ..
+            } if instantiable_concrete_types.contains(&name.name) => {
+                instantiated_template(rs_definition.as_deref(), cpp_definition)
+            }
+            _ => None,
+        }))
+        .unique()
+        .collect();
     let ExplicitItems {
         explicits,
         const_volatile_copy_constructors,
@@ -2504,12 +2522,83 @@ pub(super) fn find_constructors_present(
     // of one of these types still counts it as a type we don't understand and
     // stays conservative: the claim here is one the user vouched for, not
     // evidence to run another class's rules on.
+    //
+    // The claim follows what the class template declares, though: one which
+    // declares other constructors and no default one, or declares it deleted
+    // or not public, gives the instantiation no default constructor anyone
+    // may call ([class.default.ctor]/1). What the rules above found for an
+    // instantiation held as a member is not read: they claim only what is
+    // certain, and this claim is withdrawn only where C++ is certain to have no
+    // such constructor. The destructor stays claimed whatever the template declares, for
+    // the reason above: a destructor C++ does not allow fails the build of the
+    // wrapper destroying it, where a missing `Drop` would compile into a leak
+    // of everything the object owns.
     for api in apis.iter() {
-        if let Api::ConcreteType { name, .. } = api {
+        if let Api::ConcreteType {
+            name,
+            rs_definition,
+            cpp_definition,
+            ..
+        } = api
+        {
             if !instantiable_concrete_types.contains(&name.name) {
                 continue;
             }
-            all_items_found.insert(name.name.clone(), claimed_for_instantiable(name));
+            let mut claimed = claimed_for_instantiable(name);
+            // Not a template with a partial or explicit specialization, or an
+            // explicit instantiation: this instantiation may be one of those,
+            // whose members are its own ([temp.expl.spec]/6, [temp.spec.partial]),
+            // so what the template declares is no evidence and the claim stands.
+            // Nor one whose special members vary by argument.
+            let template = instantiated_template(rs_definition.as_deref(), cpp_definition).filter(
+                |template| {
+                    !parse_callback_results.is_specialized_template(template)
+                        && !parse_callback_results.special_members_vary(template)
+                },
+            );
+            let declared = |kind: ExplicitKind| {
+                template.as_ref().and_then(|template| {
+                    explicits.get(&ExplicitType {
+                        ty: template.clone(),
+                        kind,
+                    })
+                })
+            };
+            let callable = |found: Option<&ExplicitFound>| match found {
+                None => true,
+                Some(
+                    ExplicitFound::UserDefined(CppVisibility::Public)
+                    | ExplicitFound::InstantiatedOnUse(CppVisibility::Public)
+                    | ExplicitFound::Defaulted(CppVisibility::Public),
+                ) => true,
+                Some(_) => false,
+            };
+            let declares_another_constructor = [
+                ExplicitKind::ConstCopyConstructor,
+                ExplicitKind::NonConstCopyConstructor,
+                ExplicitKind::MoveConstructor,
+                ExplicitKind::OtherConstructor,
+            ]
+            .into_iter()
+            .any(|kind| declared(kind).is_some());
+            // A constructor template callable with no arguments is a default
+            // constructor. Where something may constrain it the claim stands
+            // for C++ to check.
+            let constructor_template = template
+                .as_ref()
+                .and_then(|template| default_constructor_templates.get(template));
+            let default_constructor = match (
+                constructor_template,
+                declared(ExplicitKind::DefaultConstructor),
+            ) {
+                (Some(template), _) => template.found().callable_any(),
+                (None, None) => !declares_another_constructor,
+                (None, found) => callable(found),
+            };
+            if !default_constructor {
+                claimed.default_constructor = SpecialMemberFound::NotPresent;
+            }
+            all_items_found.insert(name.name.clone(), claimed);
         }
     }
 
