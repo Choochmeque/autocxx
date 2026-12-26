@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-549a683d.js";
+            window.path_to_searchindex_js = "searchindex-e848b379.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -822,8 +822,9 @@ fn main() {
 <p>Several call operators of one class are numbered as
 <a href="#overloads---and-identifiers-ending-in-digits">overloads</a> are: <code>call</code>, <code>call1</code>
 and so on, each binding’s doc comment saying which one it calls, such as
-<code>C++: overload `operator()(uint32_t, uint32_t) const`.</code> A method the class
-declares under the name <code>call</code> keeps it, and the call operators take the
+<code>C++: overload `operator()(uint32_t, uint32_t) const`.</code> A method called
+<code>call</code> keeps that name where the class declares it, inherits it from a public
+base or brings it in with a using-declaration. The call operators then take the
 numbered names after it.</p>
 <p>The binding takes the receiver as any method does: by <code>&amp;self</code> for a <code>const</code>
 call operator and by <code>Pin&lt;&amp;mut Self&gt;</code> otherwise. Parameters and the result are

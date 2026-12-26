@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-549a683d.js";
+            window.path_to_searchindex_js = "searchindex-e848b379.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -737,7 +737,11 @@ static data member’s setter is an associated function of the class instead; se
 <a href="#static-data-members">static data members</a>.</p>
 <p>Where the class already has something called <code>set_&lt;name&gt;</code> - a member function
 of its own or of a base, whatever its access, or another member whose getter
-has that name - that keeps the name and the member gets no setter. So does a
+has that name - that keeps the name and the member gets no setter. A class
+template instantiation among the bases counts as a base here. Where a base has
+bases <code>autocxx</code> does not see, such as those a class template gives its
+instantiations, one of them may declare the name, and the member gets no
+setter either. So does a
 member whose setter would take a name the numbering of
 <a href="#overloads---and-identifiers-ending-in-digits">overloads</a> may
 give: a member <code>x1</code> gets no setter beside a member function <code>set_x</code>, whose
@@ -1840,8 +1844,11 @@ a base subobject of its own (<code>struct D : B, C {}</code> with <code>B : virt
 <code>C : A</code>) gets no copy or move constructor unless it writes one out, not as
 <code>= default</code>. The MSVC compiler rejects the ones it writes for such a class
 (error C2594) where clang and GCC accept them. The class’s documentation says
-so. A class deriving from one or holding one by value loses the copy and move
-constructors C++ would write for it too.</p>
+so. Where a class the headers declare has a virtual base, a class whose bases
+reach a class <code>autocxx</code> cannot see past gets none either, since <code>autocxx</code>
+cannot tell whether it holds that base twice: a blocked base, say, or one with
+a base <code>bindgen</code> does not name. A class deriving from one or holding one by
+value loses the copy and move constructors C++ would write for it too.</p>
 <p>A member whose type bindgen cannot represent is one <code>autocxx</code> cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include <code>std::istringstream</code> and <code>std::atomic&lt;int&gt;</code>. An instantiation of a
@@ -1915,6 +1922,12 @@ call the member whose signature it was generated from rather than whatever the
 deriving class might declare under the same name. Adding the base to your
 <code>generate!</code> list is not needed for any of it - if you do, you also get the
 base’s own type and an <code>AsRef</code> upcast to it, and both routes work.</p>
+<p>A base written through a typedef or an alias declaration, as in
+<code>struct Derived : BaseAlias</code>, is the class the alias names. Everything below
+holds for it as for that class. So do the upcast, <code>override_inherited!</code> and
+the pure virtual methods a Rust subclass implements.</p>
+<p>A class which holds a base more than once gets no upcast to it, since C++ finds
+that conversion ambiguous.</p>
 <p>A member is bound this way only where <code>autocxx</code> can say that
 <code>derived.foo(args)</code> would have named it, so several shapes are left alone: a
 name the deriving class declares itself, or one a class between it and the base
@@ -1927,6 +1940,21 @@ whose C++ name <code>bindgen</code> never reported, which the cast could not wri
 name the base merges with a <code>using</code> declaration of its own, since <code>bindgen</code>
 does not say which members that brings in. Static members are not imported, a
 static call having no receiver to make it on, and neither are data members.</p>
+<p>Two bases declaring a name are not ambiguous where one is a virtual base of the
+other and the class holds it once, as at the bottom of a diamond where one side
+overrides a method of the shared base. C++ finds the member of the side
+declaring it again, and <code>autocxx</code> binds that one.</p>
+<p>Some classes on the way up hide what lies past them. One is a base <code>autocxx</code>
+does not bind, such as one a <code>block!</code> directive names: <code>autocxx</code> knows its
+bases but not what it declares. Another is a class with a base <code>bindgen</code> does
+not name, such as a class template instantiation. Where the way up passes
+through one, <code>autocxx</code> cannot tell what C++ name lookup finds beyond it. A
+member it would find only there is not bound. The class’s documentation then
+says it may leave out inherited members and names the class <code>autocxx</code> cannot
+see past.</p>
+<p>A blocked class is still a base of the classes deriving from it, with the
+bases it has itself. A using-declaration naming a member of a class above it
+binds that member as it would without the <code>block!</code> directive.</p>
 <p>A name the base overloads, with other member functions or with a member
 function template, is imported member by member. The call to each one
 goes through a pointer to member whose type is that member’s own signature -
@@ -2112,8 +2140,10 @@ instantiation bases of <code>B</code> both declare, which C++ finds ambiguous on
 <code>B</code> gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only
 through a virtual base. Nothing is bound from an
-instantiation of a partial specialization or from an explicit specialization
-or instantiation, whose members need not be the ones the template declares.
+instantiation of a partial specialization or from an explicit specialization,
+whose members need not be the ones the template declares. An explicit
+instantiation, <code>template struct S&lt;A&gt;;</code>, has the template’s members and binds as
+any other.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on <code>B</code>.</p>
 <p>The instantiation may have a non-type argument, as in <code>class P : public Point&lt;2&gt;</code> with <code>concrete!("Point&lt;2&gt;", Point2)</code>. <code>autocxx</code> then knows the
@@ -2153,6 +2183,11 @@ instantiation an <code>instantiable!</code> directive names gets a note for each
 a using-enum-declaration and inherited constructors included.</p>
 <h2 id="abstract-types"><a class="header" href="#abstract-types">Abstract types</a></h2>
 <p><code>autocxx</code> does not allow instantiation of abstract types<sup class="footnote-reference" id="fr-abstract-1"><a href="#footnote-abstract">3</a></sup> (aka types with pure virtual methods).</p>
+<p>A class can inherit a pure virtual method through a base <code>autocxx</code> does not
+read, such as one a <code>block!</code> directive names. It is abstract all the same:
+where <code>autocxx</code> cannot read every base of a class, it asks the compiler whether
+the class is abstract. A Rust subclass of such a class is refused, since
+<code>autocxx</code> cannot see which pure virtual method the subclass would override.</p>
 <p>An abstract type also needs a virtual destructor before <code>autocxx</code> offers Rust a
 way to own one. No object of an abstract class exists, so every pointer to one
 points at an object of some derived class; if the destructor is not virtual,
@@ -5159,8 +5194,9 @@ fn main() {
 <p>Several call operators of one class are numbered as
 <a href="#overloads---and-identifiers-ending-in-digits">overloads</a> are: <code>call</code>, <code>call1</code>
 and so on, each binding’s doc comment saying which one it calls, such as
-<code>C++: overload `operator()(uint32_t, uint32_t) const`.</code> A method the class
-declares under the name <code>call</code> keeps it, and the call operators take the
+<code>C++: overload `operator()(uint32_t, uint32_t) const`.</code> A method called
+<code>call</code> keeps that name where the class declares it, inherits it from a public
+base or brings it in with a using-declaration. The call operators then take the
 numbered names after it.</p>
 <p>The binding takes the receiver as any method does: by <code>&amp;self</code> for a <code>const</code>
 call operator and by <code>Pin&lt;&amp;mut Self&gt;</code> otherwise. Parameters and the result are
@@ -6535,7 +6571,12 @@ which can’t be overridden refuses the <code>subclass!</code> directive, naming
 reason: one taking a <code>std::function</code>, for instance, or one which C++ finds in
 two bases of the superclass, or in a base the superclass doesn’t reach through
 exactly one public path, or one whose Rust name is already that of another
-virtual method in the trait or of another member of the superclass.</p>
+virtual method in the trait or of another member of the superclass. So does one
+where the lookup or the paths to its class pass through a class <code>autocxx</code>
+cannot see past: a base it does not bind, such as one a <code>block!</code> directive
+names, or a class with a base <code>bindgen</code> does not name, such as a class template
+instantiation. A base declared there could hide the method or hold its class a
+second time.</p>
 <p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
 override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
 <code>subclass!</code> directive. So does one whose destructor no generated code can call:
@@ -6637,6 +6678,10 @@ virtual, or finds it in two bases;</li>
 private section, which the subclass can’t call it through;</li>
 <li>the class reaches the base declaring the method through more than one path,
 as in a diamond, or through one which isn’t public;</li>
+<li>the lookup or the paths to the base declaring the method pass through a
+class <code>autocxx</code> cannot see past: a base it does not bind, such as one a
+<code>block!</code> directive names, or a class with a base <code>bindgen</code> does not name,
+such as a class template instantiation;</li>
 <li>a Rust name the method would take is already taken in the trait, or by
 another member of the class;</li>
 <li>no overload of it can be overridden at all.</li>
