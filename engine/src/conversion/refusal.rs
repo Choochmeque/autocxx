@@ -189,8 +189,6 @@ pub fn stub_cpp_name_doc(name: &ApiName, stub: &ErrorContextType) -> Option<Stri
 const UNREPORTED_DECLARATIONS: &[&str] = &[
     "a function-like macro, or one whose value is not a constant",
     "a friend function defined only inside its class",
-    "a function with hidden visibility",
-    "a declaration in an anonymous namespace, which no directive can name",
 ];
 
 /// The kinds of declaration of [`UNREPORTED_DECLARATIONS`], as one clause.
