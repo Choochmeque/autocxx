@@ -43,6 +43,70 @@ fn test_special_members_through_a_specialization() {
     );
 }
 
+/// A class whose one member is an instantiation, the template declaring no
+/// constructor, copies, moves and destroys that member with the class.
+#[test]
+fn test_special_members_run_those_of_an_instantiation_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <type_traits>
+        template <typename T> struct sm_Tmpl { T t; };
+        struct sm_HoldsInt { sm_Tmpl<uint32_t> t; };
+        inline void sm_set(sm_HoldsInt& holder, uint32_t value) { holder.t.t = value; }
+        inline uint32_t sm_get(const sm_HoldsInt& holder) { return holder.t.t; }
+        inline int32_t& sm_live_count() { static int32_t live = 0; return live; }
+        inline int32_t sm_live() { return sm_live_count(); }
+        struct sm_Counted {
+            sm_Counted() : value(6) { ++sm_live_count(); }
+            sm_Counted(const sm_Counted& other) : value(other.value + 1) { ++sm_live_count(); }
+            sm_Counted(sm_Counted&& other) : value(other.value + 10) { ++sm_live_count(); }
+            ~sm_Counted() { --sm_live_count(); }
+            uint32_t value;
+        };
+        struct sm_HoldsCounted {
+            sm_Tmpl<sm_Counted> t;
+            uint32_t get() const { return t.t.value; }
+        };
+        static_assert(std::is_default_constructible<sm_HoldsInt>::value, \"default\");
+        static_assert(std::is_copy_constructible<sm_HoldsInt>::value, \"copy\");
+        static_assert(std::is_move_constructible<sm_HoldsInt>::value, \"move\");
+        static_assert(std::is_trivially_destructible<sm_HoldsInt>::value, \"destructor\");
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut int = ffi::sm_HoldsInt::new().within_unique_ptr();
+            ffi::sm_set(int.pin_mut(), 5);
+            let mut copied = autocxx::moveit::new::copy(&*int).within_unique_ptr();
+            assert_eq!(ffi::sm_get(&copied), 5);
+            ffi::sm_set(copied.pin_mut(), 7);
+            assert_eq!(ffi::sm_get(&int), 5);
+            let moved = autocxx::moveit::new::mov(copied).within_unique_ptr();
+            assert_eq!(ffi::sm_get(&moved), 7);
+
+            let counted = ffi::sm_HoldsCounted::new().within_unique_ptr();
+            assert_eq!((counted.get(), ffi::sm_live()), (6, 1));
+            let copied = autocxx::moveit::new::copy(&*counted).within_unique_ptr();
+            assert_eq!((copied.get(), ffi::sm_live()), (7, 2));
+            let moved = autocxx::moveit::new::mov(copied).within_unique_ptr();
+            assert_eq!(moved.get(), 17);
+            drop(moved);
+            assert_eq!(ffi::sm_live(), 1);
+            drop(counted);
+            assert_eq!(ffi::sm_live(), 0);
+        },
+        &[
+            "sm_HoldsInt",
+            "sm_set",
+            "sm_get",
+            "sm_live",
+            "sm_HoldsCounted",
+        ],
+        &[],
+    );
+}
+
 /// What the template's members cannot do, a class built on its
 /// specialization cannot either: a `std::unique_ptr` member deletes the copy
 /// constructor, and a declared deleted copy constructor deletes it and keeps

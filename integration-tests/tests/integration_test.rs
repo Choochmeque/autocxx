@@ -66846,12 +66846,15 @@ fn test_absent_constructors_explain_themselves() {
 
 /// The case google/autocxx#1034 was reported for: autocxx doesn't understand
 /// one of the class's members, so it declines to work out any of the class's
-/// constructors, and until now said nothing about it outside the logs.
+/// constructors, and until now said nothing about it outside the logs. The member
+/// here is an explicit specialization, which declares members of its own and
+/// not the ones its class template does.
 #[test]
 fn test_absent_constructors_name_the_members_we_dont_understand() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct Tmpl { T t; };
+        template <> struct Tmpl<uint32_t> { uint32_t t; };
         struct HasTemplatedMember { Tmpl<uint32_t> t; };
     "};
     run_test_ex(
