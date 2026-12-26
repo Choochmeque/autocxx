@@ -7722,8 +7722,11 @@ impl<'a> FnAnalyzer<'a> {
     /// namespace's free functions: a reservation anywhere else moves a
     /// suffix there by a number.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
-        (self.operator_rust_names, self.withheld_operators) =
-            Self::build_operator_rust_names(apis, &self.class_graph);
+        (self.operator_rust_names, self.withheld_operators) = Self::build_operator_rust_names(
+            apis,
+            &self.class_graph,
+            self.parse_callback_results.usings(),
+        );
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
                 let bare = self.ideal_rust_name_of(name, fun);
@@ -7843,9 +7846,9 @@ impl<'a> FnAnalyzer<'a> {
     /// from its target type, a call operator for `call`, a comparison
     /// operator for the name of its comparison, `operator_eq` and the like,
     /// and where that is taken, the first numbered form of it which is free.
-    /// Taken means a name one of the class's other members, or a member of
-    /// one of its bases, gets: its requested name, or the numbered one the
-    /// overload tracker hands an overload of it. Each operator gets a name of
+    /// Taken means a name one of the class's other members, or a member of a
+    /// base which is bound on the class, gets: its requested name, or the
+    /// numbered one the overload tracker hands an overload of it. Each operator gets a name of
     /// its own, so the tracker numbers none of them, and the operators are
     /// left out when the others are counted: a member C++ declared under a
     /// name keeps the name it had before autocxx bound any operator. An
@@ -7861,6 +7864,7 @@ impl<'a> FnAnalyzer<'a> {
     fn build_operator_rust_names(
         apis: &ApiVec<PodPhase>,
         class_graph: &ClassGraph,
+        usings: &UsingIndex,
     ) -> (HashMap<QualifiedName, String>, HashSet<QualifiedName>) {
         let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
         let mut calls: HashMap<QualifiedName, Vec<&QualifiedName>> = HashMap::new();
@@ -7912,16 +7916,45 @@ impl<'a> FnAnalyzer<'a> {
             .iter()
             .map(|(class, requested)| (class, names_given_to(requested)))
             .collect();
-        // A class the graph cannot see past gets no member bound from behind
-        // it, so takes no Rust name there.
-        let taken = |class: &QualifiedName| -> HashSet<String> {
-            class_graph
-                .self_and_ancestors(class)
-                .classes
+        // The names a class's using-declarations bring in from its bases.
+        let brought_in = |class: &QualifiedName| -> HashSet<String> {
+            let names: HashSet<&str> = usings
+                .in_class(class)
+                .iter()
+                .filter(|using| matches!(using.visibility, CppVisibility::Public))
+                .filter_map(|using| match usings.introduces(class, using) {
+                    Introduces::Members(name) => Some(name),
+                    Introduces::Constructors => None,
+                })
+                .collect();
+            if names.is_empty() {
+                return HashSet::new();
+            }
+            ClassGraph::walk_up(class, |next| class_graph.bases(next))
                 .into_iter()
-                .filter_map(|class| own.get(class))
-                .flatten()
-                .cloned()
+                .filter(|above| *above != class)
+                .filter_map(|above| requests.get(above))
+                .flat_map(|requested| {
+                    let brought: Vec<String> = requested
+                        .iter()
+                        .filter(|name| names.contains(name.as_str()))
+                        .cloned()
+                        .collect();
+                    names_given_to(&brought)
+                })
+                .collect()
+        };
+        // Only what is bound on the class takes a name there: nothing of a
+        // base which is not public but what a using-declaration brings in,
+        // and nothing from behind a class the graph cannot see past.
+        let taken = |class: &QualifiedName| -> HashSet<String> {
+            ClassGraph::walk_up(class, |next| class_graph.public_bases(next))
+                .into_iter()
+                .flat_map(|next| {
+                    let mut names = brought_in(next);
+                    names.extend(own.get(next).into_iter().flatten().cloned());
+                    names
+                })
                 .collect()
         };
         let mut names = HashMap::new();

@@ -2119,3 +2119,150 @@ fn test_conversion_operator_to_a_buried_restrict() {
         None,
     );
 }
+
+/// Nothing of a private or protected base is bound on the class, however the
+/// class names that base, so no member of it takes an operator's name.
+#[test]
+fn test_operator_names_past_a_base_which_is_not_public() {
+    for access in ["private", "protected"] {
+        let hdr = format!(
+            "#include <cstdint>
+            struct on_C {{ void call() {{}} }};
+            using on_CT = on_C;
+            struct on_E {{ int32_t operator_eq() const {{ return 3; }} }};
+            using on_ET = on_E;
+            struct on_CP : {access} on_C {{ on_CP() {{}} int32_t operator()() const {{ return 7; }} }};
+            struct on_CA : {access} on_CT {{ on_CA() {{}} int32_t operator()() const {{ return 8; }} }};
+            struct on_EP : {access} on_E {{ on_EP() {{}} bool operator==(const on_EP&) const {{ return true; }} }};
+            struct on_EA : {access} on_ET {{ on_EA() {{}} bool operator==(const on_EA&) const {{ return true; }} }};"
+        );
+        run_test(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::on_CP::new().within_unique_ptr().call(), 7);
+                assert_eq!(ffi::on_CA::new().within_unique_ptr().call(), 8);
+                let plain = ffi::on_EP::new().within_unique_ptr();
+                assert!(plain.operator_eq(&plain));
+                let alias = ffi::on_EA::new().within_unique_ptr();
+                assert!(alias.operator_eq(&alias));
+            },
+            &["on_C", "on_E", "on_CP", "on_CA", "on_EP", "on_EA"],
+            &[],
+        );
+    }
+}
+
+/// A public base's members are bound on the class, so they keep their names
+/// there. The call operator is numbered past one and the comparison operator
+/// is withheld.
+#[test]
+fn test_operator_names_past_a_public_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct op_C { int32_t call() const { return 1; } };
+        using op_CT = op_C;
+        struct op_E { int32_t operator_eq() const { return 3; } };
+        using op_ET = op_E;
+        struct op_CP : op_C { op_CP() {} int32_t operator()() const { return 7; } };
+        struct op_CA : op_CT { op_CA() {} int32_t operator()() const { return 8; } };
+        struct op_EP : op_E { op_EP() {} bool operator==(const op_EP&) const { return true; } };
+        struct op_EA : op_ET { op_EA() {} bool operator==(const op_EA&) const { return true; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let plain = ffi::op_CP::new().within_unique_ptr();
+            assert_eq!((plain.call(), plain.call1()), (1, 7));
+            let alias = ffi::op_CA::new().within_unique_ptr();
+            assert_eq!((alias.call(), alias.call1()), (1, 8));
+            assert_eq!(ffi::op_EP::new().within_unique_ptr().operator_eq(), 3);
+            assert_eq!(ffi::op_EA::new().within_unique_ptr().operator_eq(), 3);
+        },
+        &["op_C", "op_E", "op_CP", "op_CA", "op_EP", "op_EA"],
+        &[],
+    );
+}
+
+/// A using-declaration binds a private base's member on the class, so that
+/// member keeps its name. One of another name leaves the operator's alone.
+#[test]
+fn test_operator_names_past_a_using_declaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ou_B {
+            int32_t call() const { return 1; }
+            int32_t other() const { return 2; }
+        };
+        using ou_BT = ou_B;
+        struct ou_P : private ou_B {
+            ou_P() {}
+            using ou_B::call;
+            int32_t operator()() const { return 7; }
+        };
+        struct ou_A : private ou_BT {
+            ou_A() {}
+            using ou_BT::call;
+            int32_t operator()() const { return 8; }
+        };
+        struct ou_O : private ou_B {
+            ou_O() {}
+            using ou_B::other;
+            int32_t operator()() const { return 9; }
+        };
+        struct ou_D : ou_P {
+            ou_D() {}
+            int32_t operator()() const { return 10; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let plain = ffi::ou_P::new().within_unique_ptr();
+            assert_eq!((plain.call(), plain.call1()), (1, 7));
+            let alias = ffi::ou_A::new().within_unique_ptr();
+            assert_eq!((alias.call(), alias.call1()), (1, 8));
+            let other = ffi::ou_O::new().within_unique_ptr();
+            assert_eq!((other.other(), other.call()), (2, 9));
+            assert_eq!(ffi::ou_D::new().within_unique_ptr().call1(), 10);
+        },
+        &["ou_B", "ou_P", "ou_A", "ou_O", "ou_D"],
+        &[],
+    );
+}
+
+/// A base two levels up is bound on the class only where every step to it is
+/// public.
+#[test]
+fn test_operator_names_past_a_base_two_levels_up() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct ot_T { int32_t call() const { return 1; } };
+        struct ot_Pub : ot_T {};
+        struct ot_Pri : private ot_T {};
+        struct ot_PriPub : private ot_Pub { ot_PriPub() {} int32_t operator()() const { return 7; } };
+        struct ot_PubPri : ot_Pri { ot_PubPri() {} int32_t operator()() const { return 8; } };
+        struct ot_PubPub : ot_Pub { ot_PubPub() {} int32_t operator()() const { return 9; } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ot_PriPub::new().within_unique_ptr().call(), 7);
+            assert_eq!(ffi::ot_PubPri::new().within_unique_ptr().call(), 8);
+            let public = ffi::ot_PubPub::new().within_unique_ptr();
+            assert_eq!((public.call(), public.call1()), (1, 9));
+        },
+        &[
+            "ot_T",
+            "ot_Pub",
+            "ot_Pri",
+            "ot_PriPub",
+            "ot_PubPri",
+            "ot_PubPub",
+        ],
+        &[],
+    );
+}
