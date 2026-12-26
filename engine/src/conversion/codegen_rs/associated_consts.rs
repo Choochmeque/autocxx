@@ -9,13 +9,13 @@
 use syn::{
     parse_quote,
     visit_mut::{self, VisitMut},
-    Lifetime, Path, TypePath, TypeReference,
+    Item, Lifetime, Path, Type, TypePath, TypeReference,
 };
 
 use crate::{
     conversion::{api::StaticMember, type_helpers::strip_const_markers},
     minisyn::ItemConst,
-    types::make_ident,
+    types::{make_ident, QualifiedName},
 };
 
 use super::{utils::find_output_mod_root, ImplBlockDetails};
@@ -28,13 +28,7 @@ use super::{utils::find_output_mod_root, ImplBlockDetails};
 /// `bool` or a string's bytes; an alias of one of those is reached through
 /// bindgen's mod, where it is declared.
 pub(super) fn associated_const(member: &StaticMember, const_item: &ItemConst) -> ImplBlockDetails {
-    let ns = member.generated.get_namespace();
-    let mut ty = strip_const_markers(&const_item.ty).clone();
-    InOutputMod {
-        root: find_output_mod_root(ns).map(Into::into).collect(),
-    }
-    .visit_type_mut(&mut ty);
-    let value = find_output_mod_root(ns).chain(member.generated.get_bindgen_path_idents());
+    let (ty, value) = in_output_mod(&member.generated, const_item);
     let ident = make_ident(&member.rust_name);
     let cpp_name = member
         .class
@@ -53,10 +47,34 @@ pub(super) fn associated_const(member: &StaticMember, const_item: &ItemConst) ->
     ImplBlockDetails {
         item: parse_quote! {
             #[doc = #doc]
-            pub const #ident: #ty = #(#value)::*;
+            pub const #ident: #ty = #value;
         },
         ty: parse_quote! { #class },
     }
+}
+
+/// A constant of the output mod with the value of bindgen's `name`, for one a
+/// `use` cannot name alone: beside a namespace called the same, bindgen's
+/// module comes with it.
+pub(super) fn constant_beside_module(name: &QualifiedName, const_item: &ItemConst) -> Item {
+    let (ty, value) = in_output_mod(name, const_item);
+    let ident = name.get_final_ident();
+    parse_quote! {
+        pub const #ident: #ty = #value;
+    }
+}
+
+/// The type of bindgen's constant `name` and a path to it, both as the output
+/// mod writes them.
+fn in_output_mod(name: &QualifiedName, const_item: &ItemConst) -> (Type, Path) {
+    let ns = name.get_namespace();
+    let mut ty = strip_const_markers(&const_item.ty).clone();
+    InOutputMod {
+        root: find_output_mod_root(ns).map(Into::into).collect(),
+    }
+    .visit_type_mut(&mut ty);
+    let value = find_output_mod_root(ns).chain(name.get_bindgen_path_idents());
+    (ty, parse_quote! { #(#value)::* })
 }
 
 /// Rewrites bindgen's paths, which start at its `root` mod, to reach that mod

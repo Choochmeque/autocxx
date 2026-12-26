@@ -375,6 +375,9 @@ pub struct RsCodeGenerator<'a> {
     named_per_bridge: HashSet<QualifiedName>,
     /// See [`function_value_types`].
     function_value_types: HashSet<QualifiedName>,
+    /// The namespaces which are modules of the output. Only a macro's constant
+    /// can have the name of one: C++ gives it to nothing else.
+    modules: HashSet<QualifiedName>,
     /// See [`constructed_into_rust_storage`].
     constructed_into_rust_storage: HashSet<QualifiedName>,
     /// See [`crate::conversion::RsCodegenInputs::using_reexports`].
@@ -421,6 +424,7 @@ impl<'a> RsCodeGenerator<'a> {
             layout_assertions: inputs.layout_assertions,
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
+            modules: namespaces_of(&all_apis),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
             using_reexports: inputs.using_reexports,
         };
@@ -1855,8 +1859,12 @@ impl<'a> RsCodeGenerator<'a> {
                     ..Default::default()
                 }
             }
-            Api::Const { .. } => RsCodegenResult {
-                output_mod_items: vec![Self::generate_bindgen_use_stmt(&name)],
+            Api::Const { const_item, .. } => RsCodegenResult {
+                output_mod_items: vec![if self.modules.contains(&name) {
+                    associated_consts::constant_beside_module(&name, &const_item)
+                } else {
+                    Self::generate_bindgen_use_stmt(&name)
+                }],
                 ..Default::default()
             },
             Api::Typedef { name: api_name, .. } => {
@@ -2328,7 +2336,7 @@ impl<'a> RsCodeGenerator<'a> {
                 name,
                 err,
                 note: Note::Stub(ctx),
-            } => Self::generate_error_entry(&name, &err, ctx),
+            } => self.generate_error_entry(&name, &err, ctx),
             Api::IgnoredItem {
                 name,
                 err,
@@ -4876,6 +4884,7 @@ impl<'a> RsCodeGenerator<'a> {
     /// explaining why a given type or function couldn't have bindings
     /// generated.
     fn generate_error_entry(
+        &self,
         name: &ApiName,
         err: &ConvertErrorFromCpp,
         ctx: ErrorContext,
@@ -4888,7 +4897,20 @@ impl<'a> RsCodeGenerator<'a> {
         }
         let err = stub_doc(err);
         let cpp_name = stub_cpp_name_doc(name, &ctx).into_iter();
+        let is_module = |id: &crate::minisyn::Ident| {
+            self.modules
+                .contains(&QualifiedName::new(name.name.get_namespace(), id.clone()))
+        };
         let (impl_entry, output_mod_items) = match ctx {
+            // A struct would take the module's name.
+            ErrorContextType::Item(id) if is_module(&id) => (
+                None,
+                vec![parse_quote! {
+                    #[doc = #err]
+                    #(#[doc = #cpp_name])*
+                    pub const fn #id(_uhoh: autocxx::BindingGenerationFailure) {}
+                }],
+            ),
             ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { display: id, .. } => (
                 None,
                 vec![parse_quote! {
@@ -5814,6 +5836,20 @@ fn weak_ptr_lock_doc() -> String {
         .to_string()
 }
 
+/// Every namespace with an API in it or in one it encloses, as an item of its
+/// own enclosing namespace.
+fn namespaces_of(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+    let mut found = HashSet::new();
+    for api in apis.iter() {
+        let mut outer = Namespace::new();
+        for segment in api.name().get_namespace().iter() {
+            found.insert(QualifiedName::new(&outer, make_ident(segment)));
+            outer = outer.push(segment.to_string());
+        }
+    }
+    found
+}
+
 fn weak_ptr_use_count_doc() -> String {
     "`std::weak_ptr::use_count` - the number of `shared_ptr`s owning the \
      payload this observes. This `weak_ptr` is not one of them, so it does not \
@@ -6735,6 +6771,7 @@ mod map_surface_tests {
             layout_assertions: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
             using_reexports: &[],
         };
@@ -6895,6 +6932,7 @@ mod map_surface_tests {
             layout_assertions: &no_layout_assertions,
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
             using_reexports: &[],
         };
@@ -7003,6 +7041,7 @@ mod map_surface_tests {
             layout_assertions: &indexmap::IndexMap::new(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            modules: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
             using_reexports: &[],
         };

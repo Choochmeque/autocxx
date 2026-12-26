@@ -238,6 +238,9 @@ whichever of the two the header declares first. The keyword's takes the next
 free numbered name, `type_1`, or one after every overload of `type_` where
 there are several. A directive may name such an item as C++ does:
 `generate!("type")` reaches the item C++ calls `type` whatever Rust calls it.
+The identifier `_`, which C++ allows and Rust does not, is treated the same
+way: an item or namespace C++ calls `_` is `__` in Rust, and
+`generate!("n::_")` reaches it.
 
 A variable, constant or function numbered away from the name it asked for
 says why in its documentation, beside its C++ name, and so do a data member's

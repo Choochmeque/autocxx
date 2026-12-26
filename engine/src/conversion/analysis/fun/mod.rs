@@ -119,7 +119,10 @@ use crate::{
         name_index::{self, Because, Entry, Kind, NameIndex, Origin, Phase, Scope},
         ConvertErrorFromCpp,
     },
-    types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
+    types::{
+        is_std_function, make_ident, refuse_double_underscore, validate_ident_ok_for_cxx,
+        Namespace, QualifiedName,
+    },
     ParseCallbackResults,
 };
 
@@ -1826,14 +1829,26 @@ impl<'a> FnAnalyzer<'a> {
         Ok(annotated)
     }
 
+    /// The name of a function in the bridge. One cxx refuses only as bindgen
+    /// spells it, such as `__` for C++'s `_`, is qualified. One C++ itself
+    /// spells with a `__` is kept, so that the function is refused: a library
+    /// declares such names for itself and not in every version.
     fn get_cxx_bridge_name(
         &mut self,
         type_name: Option<&str>,
         found_name: &str,
+        cpp_name: Option<&CppOriginalName>,
         ns: &Namespace,
     ) -> String {
-        self.bridge_name_tracker
-            .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
+        let refused_as_spelled_by_bindgen = validate_ident_ok_for_cxx(found_name).is_err()
+            && cpp_name.is_none_or(|name| refuse_double_underscore(name.for_validation()).is_ok());
+        if refused_as_spelled_by_bindgen {
+            self.bridge_name_tracker
+                .get_qualified_cxx_bridge_name(self.names, type_name, found_name, ns)
+        } else {
+            self.bridge_name_tracker
+                .get_unique_cxx_bridge_name(self.names, type_name, found_name, ns)
+        }
     }
 
     fn is_on_allowlist(&self, type_name: &QualifiedName) -> bool {
@@ -3252,11 +3267,8 @@ impl<'a> FnAnalyzer<'a> {
     ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
         let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
-            beside_own_members.notes = unanswered_using_notes(
-                &apis,
-                self.parse_callback_results.usings(),
-                &HashSet::new(),
-            );
+            beside_own_members.notes =
+                unanswered_using_notes(&apis, self.parse_callback_results, &HashSet::new());
             return (apis, beside_own_members);
         }
         // Each (importer, name) given an import or a note here, so that every
@@ -3522,7 +3534,7 @@ impl<'a> FnAnalyzer<'a> {
 
         beside_own_members.notes.extend(unanswered_using_notes(
             &apis,
-            self.parse_callback_results.usings(),
+            self.parse_callback_results,
             &answered,
         ));
         let mut results = apis;
@@ -6312,6 +6324,7 @@ impl<'a> FnAnalyzer<'a> {
                 FnKind::Function => None,
             },
             &rust_name,
+            cpp_original_name,
             ns,
         );
 
@@ -7498,7 +7511,17 @@ impl<'a> FnAnalyzer<'a> {
 
         // Naming, part two.
         // Work out our final naming strategy.
+        // Without a C++ wrapper cxx is given the C++ name too, and refuses the
+        // whole bridge for one it does not take.
+        let cpp_name_for_cxx = api_name_cpp_override
+            .as_ref()
+            .filter(|_| cpp_wrapper.is_none());
         validate_ident_ok_for_cxx(&cxxbridge_name.to_string())
+            .and_then(|()| {
+                cpp_name_for_cxx.map_or(Ok(()), |name| {
+                    refuse_double_underscore(name.for_validation())
+                })
+            })
             .map_err(ConvertErrorFromCpp::InvalidIdent)
             .unwrap_or_else(&mut set_ignore_reason);
         let rust_name_ident = make_ident(&rust_name);
@@ -11290,9 +11313,11 @@ fn template_member_rust_names(
 /// directive withheld on the base gets none.
 fn unanswered_using_notes(
     apis: &ApiVec<FnPrePhase1>,
-    usings: &UsingIndex,
+    parse_callback_results: &ParseCallbackResults,
     answered: &HashSet<(QualifiedName, String)>,
 ) -> Vec<MemberNote> {
+    let usings = parse_callback_results.usings();
+    let namespace_spellings = parse_callback_results.namespace_spellings();
     let spellings = cpp_spellings_of_classes(apis);
     let spelling = |class: &QualifiedName| {
         spellings
@@ -11350,7 +11375,9 @@ fn unanswered_using_notes(
     let enumerations: HashSet<&QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
-            Api::Enum { name, .. } if check_type_name(name).is_ok() => Some(&name.name),
+            Api::Enum { name, .. } if check_type_name(name, &namespace_spellings).is_ok() => {
+                Some(&name.name)
+            }
             _ => None,
         })
         .collect();

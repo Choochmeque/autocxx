@@ -55,10 +55,25 @@ impl BridgeNameTracker {
         } else {
             found_name
         };
-        if names.give(&Scope::Bridge, found_name, entry.clone()) {
+        if names.give(&Scope::Bridge, found_name, entry) {
             // Oh, good, we can use this function name as-is.
             return found_name.to_string();
         }
+        self.get_qualified_cxx_bridge_name(names, type_name, found_name, ns)
+    }
+
+    /// The name [`Self::get_unique_cxx_bridge_name`] falls back on: the
+    /// function's own behind its namespace and type, with a number where that
+    /// is taken. The parts are joined without a `__`, so bindgen's `__` for a
+    /// function C++ calls `_`, which cxx refuses, becomes `ns_`.
+    pub fn get_qualified_cxx_bridge_name(
+        &mut self,
+        names: &mut NameIndex,
+        type_name: Option<&str>,
+        found_name: &str,
+        ns: &Namespace,
+    ) -> String {
+        let entry = Entry::generated(Kind::Function, Phase::Functions);
         let type_name = type_name.map(std::string::ToString::to_string);
         let prefix = generated_names::join_without_double_underscores(
             ns.iter()
@@ -204,6 +219,21 @@ mod tests {
         assert_eq!(
             bnt.get_unique_cxx_bridge_name(&mut names, Some("Lead"), "new", &ns),
             "ns_Lead_new_autocxx_autocxx1"
+        );
+    }
+
+    #[test]
+    fn test_name_cxx_refuses_is_qualified() {
+        let mut bnt = BridgeNameTracker::new();
+        let mut names = NameIndex::default();
+        let ns = Namespace::from_user_input("ns");
+        assert_eq!(
+            bnt.get_qualified_cxx_bridge_name(&mut names, None, "__", &ns),
+            "ns_"
+        );
+        assert_eq!(
+            bnt.get_qualified_cxx_bridge_name(&mut names, Some("Ty"), "__", &Namespace::new()),
+            "Ty_"
         );
     }
 }

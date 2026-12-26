@@ -480,6 +480,51 @@ fn test_generate_of_using_declared_names_reexports_pods_and_keyword_names() {
     );
 }
 
+/// A re-export of items named `_`, which bindgen escapes as `__`, through a
+/// namespace-scope using-declaration and into a namespace of that name.
+#[test]
+fn test_generate_of_using_declared_names_reexports_underscore_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace uu_a {
+            constexpr int32_t _ = 3;
+            struct T { uint32_t x; };
+        }
+        namespace uu_b {
+            using uu_a::_;
+        }
+        namespace uu_c {
+            namespace _ {
+                using uu_a::T;
+            }
+        }
+        namespace uu_d {
+            inline uint32_t _(uint32_t x) { return x + 1; }
+        }
+        namespace uu_e {
+            using uu_d::_;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::uu_b::__, 3);
+            fn same_underscore_namespace(t: &ffi::uu_a::T) -> &ffi::uu_c::__::T {
+                t
+            }
+            let _ = same_underscore_namespace;
+            assert_eq!(ffi::uu_e::__(1), 2);
+        },
+        directives_from_lists(&["uu_b::_", "uu_c::_::T", "uu_e::_"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string(),
+        ])])),
+        None,
+    );
+}
+
 /// Where what a using-declaration names cannot be bound, as a function
 /// template cannot, the error says why.
 #[test]
