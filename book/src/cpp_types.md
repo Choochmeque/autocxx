@@ -1441,6 +1441,11 @@ name the base merges with a `using` declaration of its own, since `bindgen`
 does not say which members that brings in. Static members are not imported, a
 static call having no receiver to make it on, and neither are data members.
 
+Two bases declaring a name are not ambiguous where one is a virtual base of the
+other and the class holds it once, as at the bottom of a diamond where one side
+overrides a method of the shared base. C++ finds the member of the side
+declaring it again, and `autocxx` binds that one.
+
 Some classes on the way up hide what lies past them: a base `autocxx` has no
 class for, such as one a `block!` directive names, and a class with a base
 `bindgen` does not name, such as a class template instantiation. Where the way
