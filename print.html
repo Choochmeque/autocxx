@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -326,12 +326,15 @@ many methods as possible. For those methods where it can’t generate bindings, 
 generate some placeholder function or struct with documentation explaining what went wrong:</p>
 <p><img src="vscode2.png" alt="VSCode showing an error for an API where autocxx couldn’t generate bindings"></p>
 <p><em>This</em> is why it’s crucial to use an IDE with <code>autocxx</code>.</p>
-<p>A few kinds of declaration never reach <code>autocxx</code> at all, because <code>bindgen</code> skips them while it
+<p>Two kinds of declaration never reach <code>autocxx</code> at all, because <code>bindgen</code> skips them while it
 reads the header and says nothing: function-like macros and macros whose value is not a
-constant, friend functions defined only inside their class, functions with hidden visibility
-and anything in an anonymous namespace that a directive names. Under <code>generate_all!</code> these leave
-no placeholder; a <code>generate!</code> naming one fails, and its error lists these kinds. To reach one
-from Rust, declare a function with external linkage in a named namespace which uses it.</p>
+constant, and friend functions defined only inside their class. Under <code>generate_all!</code> these
+leave no placeholder; a <code>generate!</code> naming one fails, and its error lists these kinds. To reach
+one from Rust, declare a function which uses it and bind that.</p>
+<p>Everything else does reach <code>autocxx</code>, and what it cannot bind is explained where it would have
+been. A function with hidden visibility binds where the header defines it, and is refused with a
+note where it is only declared (see <a href="#c-attributes">attributes</a>); what an anonymous namespace
+declares binds under the name of the enclosing scope (see <a href="#naming">naming</a>).</p>
 <h2 id="how-can-i-see-what-bindings-autocxx-has-generated"><a class="header" href="#how-can-i-see-what-bindings-autocxx-has-generated">How can I see what bindings <code>autocxx</code> has generated?</a></h2>
 <p>Options:</p>
 <ul>
@@ -1504,8 +1507,12 @@ covers a template bindgen does write whose argument, at any depth, is such an
 instantiation: <code>Range&lt;std::set&lt;Item&gt;&gt;</code>.</p>
 <p>Such a type is opaque. A function or method may take or return one by
 reference or through a pointer, so you can borrow one from C++ and hand it
-back to C++. A standard container among these iterates and has <code>len</code> and
-<code>is_empty</code> with no directive, as
+back to C++. A data member of one is the same type, so its accessor hands back
+what such a function takes, and a base class of one is named by every
+argument in the notes on the class deriving from it. A member written through
+an alias template which reorders the arguments of what it aliases is the
+specialization the alias names. A standard container among these iterates
+and has <code>len</code> and <code>is_empty</code> with no directive, as
 <a href="#standard-containers">Standard containers</a> lists. A set or
 multimap over a <code>bool</code>, integer or <code>std::string</code> key also has <code>contains</code>, and
 <code>count</code> and <code>get_all</code> where it may hold a key more than once, as
@@ -1739,10 +1746,17 @@ the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.</p>
 <p>A <code>const</code> member with a default member initializer (<code>const int x = 5;</code>)
 keeps the default constructor which C++ would otherwise delete, and <code>autocxx</code>
-binds it.</p>
+binds it. So does a <code>const</code> member of a class type which gives itself a value
+when default-initialized: one whose default constructor the C++ source
+provides (<code>C() {}</code>, or <code>C();</code> defined elsewhere), or one whose members each
+have an initializer or are of such a type and whose bases are such types
+too. A class with nothing to give a value to, such as an empty one, does not
+count, because compilers differ on it. A <code>const</code> member of a scalar type, or of a class whose implicit or
+<code>= default</code> default constructor leaves a scalar member unset, deletes it.</p>
 <p>A special member function declared <code>= default</code> which the C++ rules define as
 deleted - a member or base has no accessible version of it, or the class has a
-<code>const</code> or reference member with no initializer - is not bound; its
+reference member with no initializer or a <code>const</code> member of the kind above -
+is not bound; its
 documentation stub says why. Clang’s
 <a href="https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted">-Wdefaulted-function-deleted</a>
 flag (enabled by default) warns about such declarations too.</p>
@@ -4402,7 +4416,10 @@ variable C++ really calls <code>type_</code> sits beside it, that one keeps <cod
 whichever of the two the header declares first. The keyword’s takes the next
 free numbered name, <code>type_1</code>, or one after every overload of <code>type_</code> where
 there are several. A directive may name such an item as C++ does:
-<code>generate!("type")</code> reaches the item C++ calls <code>type</code> whatever Rust calls it.</p>
+<code>generate!("type")</code> reaches the item C++ calls <code>type</code> whatever Rust calls it.
+The identifier <code>_</code>, which C++ allows and Rust does not, is treated the same
+way: an item or namespace C++ calls <code>_</code> is <code>__</code> in Rust, and
+<code>generate!("n::_")</code> reaches it.</p>
 <p>A variable, constant or function numbered away from the name it asked for
 says why in its documentation, beside its C++ name, and so do a data member’s
 accessor numbered away from a method’s name, a type made for a template
@@ -4834,6 +4851,9 @@ an explanation where it would have been. Naming one on its own in <code>generate
 is an error saying why. Declared as a constructor, an assignment operator or a
 destructor, it counts as one no generated code can call, as a deleted one
 does. Define the function in a header the <code>include_cpp!</code> block includes.</p>
+<p>A deleted function is never bound, and is noted as deleted, whether or not it
+gives a reason: C++26’s <code>= delete("use g instead")</code> is a deletion like
+<code>= delete</code>.</p>
 <h2 id="calling-conventions"><a class="header" href="#calling-conventions">Calling conventions</a></h2>
 <p>A function, method, constructor or operator declared with a calling convention
 other than the default one binds like any other. Rust calls C++ which
@@ -6422,7 +6442,11 @@ exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass.</p>
 <p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
 override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
-<code>subclass!</code> directive.</p>
+<code>subclass!</code> directive. So does one whose destructor no generated code can call:
+deleted, by its declaration or because a base’s or member’s destructor is,
+private, or declared inline or with hidden visibility and not defined in the
+headers. The C++ part of a Rust subclass is destroyed through its superclass’s
+destructor.</p>
 <p>A subclass <code>MyObserver</code> of <code>Observer</code> brings the names <code>MyObserverCpp</code>,
 <code>MyObserverHolder</code> and <code>MyObserver_remove_ownership</code> into the root namespace,
 and <code>Observer_methods</code> and <code>Observer_supers</code> into the superclass’s. Your code
@@ -8074,6 +8098,16 @@ standard library the type keeps its name, and the explanation is attached to
 <code>std::function</code> itself; a class-scoped <code>using</code> alias of it is reported as an
 alias to something which could not be generated, and repeats that thing’s own
 explanation.</p>
+<h2 id="documentation-comments"><a class="header" href="#documentation-comments">Documentation comments</a></h2>
+<p>A C++ documentation comment, <code>///</code>, <code>//!</code>, <code>/** */</code> or <code>/*! */</code> before a
+declaration, becomes the Rust documentation of its binding. So does one written
+after a data member or enumerator to document it, Doxygen’s <code>///&lt;</code>, <code>//!&lt;</code>,
+<code>/**&lt;</code> and <code>/*!&lt;</code>, without the <code>&lt;</code>:</p>
+<pre><code class="language-cpp">struct Point {
+    int x; ///&lt; Distance from the left edge.
+    int y; ///&lt; Distance from the top edge.
+};
+</code></pre>
 <hr>
 <ol class="footnote-definition">
 <li id="footnote-ifdef">
@@ -8100,7 +8134,7 @@ declaration or an out-of-line definition counts too.</p>
 <tr><td><code>noreturn</code>, <code>[[noreturn]]</code>, <code>__declspec(noreturn)</code></td><td>A function or method declared to return <code>void</code> returns <code>!</code> to Rust, or <code>Result&lt;Infallible, autocxx::Exception&gt;</code> where <code>throws!</code> names it. C++ makes returning from such a function undefined; a Rust subclass’s override of one which returns aborts the process instead. One declared to return a value keeps it, and a virtual function a Rust subclass overrides keeps the shape every override shares.</td></tr>
 <tr><td><code>nodiscard</code>, <code>[[nodiscard("...")]]</code>, <code>warn_unused_result</code></td><td>The binding gets <code>#[must_use]</code> with the message C++ wrote: on a function or method, its result; on a class or enum, every value of it. A constructor’s message comes before the reminder that <code>new</code> returns a recipe which constructs nothing until it is stored.</td></tr>
 <tr><td><code>nothrow</code>, <code>__declspec(nothrow)</code></td><td>Read as <code>noexcept</code>: a Rust subclass’s override of such a function is <code>noexcept</code> in C++.</td></tr>
-<tr><td><code>visibility("hidden")</code>, <code>#pragma GCC visibility push(hidden)</code>, <code>-fvisibility=hidden</code></td><td>A function, variable or static member the header defines, as every inline one, binds as any other: the C++ autocxx generates compiles its definition. One hidden and only declared, <code>thread_local</code> or not, is left out with a note: nothing outside the binary which defines it can link to it, and autocxx cannot tell whether yours is that binary. A constant binds whatever its visibility, as its value needs no symbol. Windows has no visibility, so there both bind.</td></tr>
+<tr><td><code>visibility("hidden")</code>, <code>#pragma GCC visibility push(hidden)</code>, <code>-fvisibility=hidden</code></td><td>A function, variable or static member the header defines, as every inline one, binds as any other: the C++ autocxx generates compiles its definition. One hidden and only declared, <code>thread_local</code> or not, is left out with a note: nothing outside the binary which defines it can link to it, and autocxx cannot tell whether yours is that binary. A constructor, assignment operator or destructor so declared counts as one no generated code can call, as a deleted one does, for its class and for every class holding it. A constant binds whatever its visibility, as its value needs no symbol. Windows has no visibility, so there both bind.</td></tr>
 <tr><td><code>[[no_unique_address]]</code>, <code>[[msvc::no_unique_address]]</code></td><td>C++ may place such a member over others, where no Rust field can be. A class with one, or holding such a class as a member or base, binds as a non-POD type whose storage has the size and alignment C++ gives the class; asking for it as POD is an error saying which member stops it.</td></tr>
 <tr><td><code>[[clang::lifetimebound]]</code></td><td>Says what a returned reference borrows from where the function takes several references it could borrow from: the marked parameters, or the object a method is called on where it follows the parameter list, written out or through a macro without parameters which the header defines once. Without it, or a <code>returns_borrow_from!</code> directive, such a function is not bound. A directive wins over the attribute.</td></tr>
 <tr><td><code>[[clang::lifetime_capture_by]]</code></td><td>C++ keeps a reference to the argument past the call, which no Rust signature can say. The function is <code>unsafe</code>, and its documentation says what the caller promises.</td></tr>

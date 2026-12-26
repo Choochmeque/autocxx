@@ -8,7 +8,7 @@
 
         <!-- Custom HTML head -->
 
-        <meta name="description" content="More C++ that autocxx binds: preprocessor #define constants, global variables, static data members, volatile data, string constants and std::function.">
+        <meta name="description" content="More C++ that autocxx binds: #define constants, global variables, static data members, volatile data, string constants, std::function and doc comments.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -44,7 +44,7 @@
         <meta property="og:type" content="article">
         <meta property="og:site_name" content="autocxx">
         <meta property="og:title" content="Other C++ features - autocxx: Rust and C++ interop">
-        <meta property="og:description" content="More C++ that autocxx binds: preprocessor #define constants, global variables, static data members, volatile data, string constants and std::function.">
+        <meta property="og:description" content="More C++ that autocxx binds: #define constants, global variables, static data members, volatile data, string constants, std::function and doc comments.">
         <meta property="og:url" content="https://autocxx.dev/other_features.html">
         <meta property="og:image" content="https://autocxx.dev/social-card.png">
         <meta property="og:image:width" content="1200">
@@ -671,6 +671,16 @@ standard library the type keeps its name, and the explanation is attached to
 <code>std::function</code> itself; a class-scoped <code>using</code> alias of it is reported as an
 alias to something which could not be generated, and repeats that thing’s own
 explanation.</p>
+<h2 id="documentation-comments"><a class="header" href="#documentation-comments">Documentation comments</a></h2>
+<p>A C++ documentation comment, <code>///</code>, <code>//!</code>, <code>/** */</code> or <code>/*! */</code> before a
+declaration, becomes the Rust documentation of its binding. So does one written
+after a data member or enumerator to document it, Doxygen’s <code>///&lt;</code>, <code>//!&lt;</code>,
+<code>/**&lt;</code> and <code>/*!&lt;</code>, without the <code>&lt;</code>:</p>
+<pre><code class="language-cpp">struct Point {
+    int x; ///&lt; Distance from the left edge.
+    int y; ///&lt; Distance from the top edge.
+};
+</code></pre>
 <hr>
 <ol class="footnote-definition">
 <li id="footnote-ifdef">

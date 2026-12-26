@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -610,6 +610,9 @@ an explanation where it would have been. Naming one on its own in <code>generate
 is an error saying why. Declared as a constructor, an assignment operator or a
 destructor, it counts as one no generated code can call, as a deleted one
 does. Define the function in a header the <code>include_cpp!</code> block includes.</p>
+<p>A deleted function is never bound, and is noted as deleted, whether or not it
+gives a reason: C++26’s <code>= delete("use g instead")</code> is a deletion like
+<code>= delete</code>.</p>
 <h2 id="calling-conventions"><a class="header" href="#calling-conventions">Calling conventions</a></h2>
 <p>A function, method, constructor or operator declared with a calling convention
 other than the default one binds like any other. Rust calls C++ which

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -1054,8 +1054,12 @@ covers a template bindgen does write whose argument, at any depth, is such an
 instantiation: <code>Range&lt;std::set&lt;Item&gt;&gt;</code>.</p>
 <p>Such a type is opaque. A function or method may take or return one by
 reference or through a pointer, so you can borrow one from C++ and hand it
-back to C++. A standard container among these iterates and has <code>len</code> and
-<code>is_empty</code> with no directive, as
+back to C++. A data member of one is the same type, so its accessor hands back
+what such a function takes, and a base class of one is named by every
+argument in the notes on the class deriving from it. A member written through
+an alias template which reorders the arguments of what it aliases is the
+specialization the alias names. A standard container among these iterates
+and has <code>len</code> and <code>is_empty</code> with no directive, as
 <a href="iteration.html#standard-containers">Standard containers</a> lists. A set or
 multimap over a <code>bool</code>, integer or <code>std::string</code> key also has <code>contains</code>, and
 <code>count</code> and <code>get_all</code> where it may hold a key more than once, as
@@ -1289,10 +1293,17 @@ the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.</p>
 <p>A <code>const</code> member with a default member initializer (<code>const int x = 5;</code>)
 keeps the default constructor which C++ would otherwise delete, and <code>autocxx</code>
-binds it.</p>
+binds it. So does a <code>const</code> member of a class type which gives itself a value
+when default-initialized: one whose default constructor the C++ source
+provides (<code>C() {}</code>, or <code>C();</code> defined elsewhere), or one whose members each
+have an initializer or are of such a type and whose bases are such types
+too. A class with nothing to give a value to, such as an empty one, does not
+count, because compilers differ on it. A <code>const</code> member of a scalar type, or of a class whose implicit or
+<code>= default</code> default constructor leaves a scalar member unset, deletes it.</p>
 <p>A special member function declared <code>= default</code> which the C++ rules define as
 deleted - a member or base has no accessible version of it, or the class has a
-<code>const</code> or reference member with no initializer - is not bound; its
+reference member with no initializer or a <code>const</code> member of the kind above -
+is not bound; its
 documentation stub says why. Clang’s
 <a href="https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted">-Wdefaulted-function-deleted</a>
 flag (enabled by default) warns about such declarations too.</p>

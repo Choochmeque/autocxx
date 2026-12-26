@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -289,7 +289,11 @@ exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass.</p>
 <p>A virtual method declared <code>final</code> is left to C++, since C++ lets no subclass
 override it. A superclass declared <code>final</code>, or whose destructor is, refuses the
-<code>subclass!</code> directive.</p>
+<code>subclass!</code> directive. So does one whose destructor no generated code can call:
+deleted, by its declaration or because a base’s or member’s destructor is,
+private, or declared inline or with hidden visibility and not defined in the
+headers. The C++ part of a Rust subclass is destroyed through its superclass’s
+destructor.</p>
 <p>A subclass <code>MyObserver</code> of <code>Observer</code> brings the names <code>MyObserverCpp</code>,
 <code>MyObserverHolder</code> and <code>MyObserver_remove_ownership</code> into the root namespace,
 and <code>Observer_methods</code> and <code>Observer_supers</code> into the superclass’s. Your code

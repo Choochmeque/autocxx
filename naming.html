@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5584d3d3.js";
+            window.path_to_searchindex_js = "searchindex-71961579.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -392,7 +392,10 @@ variable C++ really calls <code>type_</code> sits beside it, that one keeps <cod
 whichever of the two the header declares first. The keyword’s takes the next
 free numbered name, <code>type_1</code>, or one after every overload of <code>type_</code> where
 there are several. A directive may name such an item as C++ does:
-<code>generate!("type")</code> reaches the item C++ calls <code>type</code> whatever Rust calls it.</p>
+<code>generate!("type")</code> reaches the item C++ calls <code>type</code> whatever Rust calls it.
+The identifier <code>_</code>, which C++ allows and Rust does not, is treated the same
+way: an item or namespace C++ calls <code>_</code> is <code>__</code> in Rust, and
+<code>generate!("n::_")</code> reaches it.</p>
 <p>A variable, constant or function numbered away from the name it asked for
 says why in its documentation, beside its C++ name, and so do a data member’s
 accessor numbered away from a method’s name, a type made for a template
