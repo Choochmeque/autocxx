@@ -1115,3 +1115,69 @@ fn test_moving_a_const_member_beside_a_constrained_deleted_constructor_template(
         &[],
     );
 }
+
+/// bindgen writes a `std::atomic` member as a blob of bytes with some
+/// standard libraries, and the bytes are not the member: no specialization of
+/// `std::atomic` is copied or moved ([atomics.types.generic.general] deletes
+/// its copy constructor and declares no move constructor, so moving selects
+/// the deleted copy, [class.copy.ctor]/8, /10). A class holding one, however
+/// the header spells it, gets neither implicitly.
+#[test]
+fn test_special_members_of_an_atomic_member() {
+    let hdr = indoc! {"
+        #include <atomic>
+        #include <cstdint>
+        using sm_AtomicAlias = std::atomic<uint32_t>;
+        struct sm_At { std::atomic<uint32_t> a{3}; uint32_t get() const { return a.load(); } };
+        struct sm_AtT { std::atomic_uint32_t a{4}; uint32_t get() const { return a.load(); } };
+        struct sm_AtA { sm_AtomicAlias a{5}; uint32_t get() const { return a.load(); } };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_At::new().within_unique_ptr().get(), 3);
+            assert_eq!(ffi::sm_AtT::new().within_unique_ptr().get(), 4);
+            assert_eq!(ffi::sm_AtA::new().within_unique_ptr().get(), 5);
+            static_assertions::assert_not_impl_any!(ffi::sm_At: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_AtT: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_AtA: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
+        },
+        &["sm_At", "sm_AtT", "sm_AtA"],
+        &[],
+    );
+}
+
+/// A `std::function` is copied, moved and destroyed by calls into the
+/// library whatever its signature, so a class holding one, which bindgen
+/// writes as a blob, is copyable and movable, and its destructor is not
+/// trivial ([class.dtor]/8).
+#[test]
+fn test_special_members_of_a_function_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct sm_Fn {
+            sm_Fn() : f([] { return 10; }) {}
+            int32_t call() const { return f(); }
+            std::function<int32_t()> f;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let f = ffi::sm_Fn::new().within_unique_ptr();
+            assert_eq!(f.call(), 10);
+            autocxx::prelude::moveit! {
+                let copied = autocxx::moveit::new::copy(unsafe { f.as_cpp_ref().as_ref() });
+                let moved = autocxx::moveit::new::mov(copied);
+            }
+            assert_eq!(moved.call(), 10);
+            assert_eq!(f.call(), 10);
+            static_assertions::assert_impl_all!(ffi::sm_Fn: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+        },
+        &["sm_Fn"],
+        &[],
+    );
+}
