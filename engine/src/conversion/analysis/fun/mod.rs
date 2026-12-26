@@ -7948,7 +7948,7 @@ impl<'a> FnAnalyzer<'a> {
         // base which is not public but what a using-declaration brings in,
         // and nothing from behind a class the graph cannot see past.
         let taken = |class: &QualifiedName| -> HashSet<String> {
-            ClassGraph::walk_up(class, |next| class_graph.public_bases(next))
+            ClassGraph::walk_up(class, |next| class_graph.inherited_publicly(next))
                 .into_iter()
                 .flat_map(|next| {
                     let mut names = brought_in(next);
@@ -10631,15 +10631,11 @@ impl<'a> FnAnalyzer<'a> {
 
     /// Whether `class` or any class it derives from has a virtual base.
     fn has_virtual_base(&self, class: &QualifiedName) -> Answer {
-        let ancestors = self.class_graph.self_and_ancestors(class);
-        if ancestors
-            .classes
-            .into_iter()
-            .any(|next| self.class_graph.declares_virtual_base(next))
-        {
+        let declares_one = |next: &QualifiedName| self.class_graph.declares_virtual_base(next);
+        if declares_one(class) {
             Answer::Yes
         } else {
-            ancestors.unseen.map_or(Answer::No, Answer::Unknown)
+            self.class_graph.reaches(class, declares_one)
         }
     }
 

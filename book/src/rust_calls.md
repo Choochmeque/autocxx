@@ -124,7 +124,7 @@ two bases of the superclass, or in a base the superclass doesn't reach through
 exactly one public path, or one whose Rust name is already that of another
 virtual method in the trait or of another member of the superclass. So does one
 where the lookup or the paths to its class pass through a class `autocxx`
-cannot see past: a base it has no class for, such as one a `block!` directive
+cannot see past: a base it does not bind, such as one a `block!` directive
 names, or a class with a base `bindgen` does not name, such as a class template
 instantiation. A base declared there could hide the method or hold its class a
 second time.
@@ -242,7 +242,7 @@ The directive is a build error, saying why, where:
 * the class reaches the base declaring the method through more than one path,
   as in a diamond, or through one which isn't public;
 * the lookup or the paths to the base declaring the method pass through a
-  class `autocxx` cannot see past: a base it has no class for, such as one a
+  class `autocxx` cannot see past: a base it does not bind, such as one a
   `block!` directive names, or a class with a base `bindgen` does not name,
   such as a class template instantiation;
 * a Rust name the method would take is already taken in the trait, or by

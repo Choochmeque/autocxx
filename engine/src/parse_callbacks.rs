@@ -1008,8 +1008,8 @@ pub struct UnindexedParseCallbackResults {
     virtuals: HashMap<DiscoveredItemId, Virtualness>,
     root_mod: Option<DiscoveredItemId>,
     visibility: HashMap<DiscoveredItemId, Visibility>,
-    /// Every typedef and alias bindgen reported.
-    aliases: HashSet<DiscoveredItemId>,
+    /// Every typedef and alias bindgen reported, with the item it is for.
+    aliases: HashMap<DiscoveredItemId, DiscoveredItemId>,
     special_member_kinds: HashMap<DiscoveredItemId, SpecialMemberKind>,
     method_kinds: HashMap<DiscoveredItemId, MethodKind>,
     alias_templates: HashMap<DiscoveredItemId, AliasTemplateParams>,
@@ -1375,6 +1375,14 @@ impl UnindexedParseCallbackResults {
             })
             .collect();
 
+        let alias_targets = self
+            .aliases
+            .iter()
+            .filter_map(|(alias, target)| {
+                Some((self.qualified_name(*alias)?, self.qualified_name(*target)?))
+            })
+            .collect();
+
         let class_graph = ClassGraph::from_reports(bases.iter(), |template| bases.get(template));
 
         let class_members = self.class_members();
@@ -1551,7 +1559,7 @@ impl UnindexedParseCallbackResults {
             .iter()
             .filter(|(id, reported)| {
                 matches!(reported.kind, NameKind::Type)
-                    && !self.aliases.contains(*id)
+                    && !self.aliases.contains_key(*id)
                     && self.declared_in_anonymous_namespace(**id)
             })
             .filter_map(|(id, _)| self.qualified_name(*id))
@@ -1579,6 +1587,7 @@ impl UnindexedParseCallbackResults {
             namespace_variables,
             constant_cpp_names,
             class_graph,
+            alias_targets,
             bases,
             usings,
             template_member_functions,
@@ -1932,6 +1941,7 @@ pub struct ParseCallbackResults {
     bases: HashMap<QualifiedName, BaseClasses>,
     /// `bases` as a graph, built once here for every reader of it.
     class_graph: ClassGraph,
+    alias_targets: HashMap<QualifiedName, QualifiedName>,
     /// Every `using` bindgen reported.
     usings: UsingIndex,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -2142,7 +2152,13 @@ impl ParseCallbackResults {
     /// Whether bindgen generated `name` for a typedef or alias.
     pub(crate) fn is_alias(&self, name: &QualifiedName) -> bool {
         self.type_id(name)
-            .is_some_and(|id| self.results.aliases.contains(&id))
+            .is_some_and(|id| self.results.aliases.contains_key(&id))
+    }
+
+    /// What each typedef and alias bindgen reported is for, where that has a
+    /// name: the next one of a chain, not its end.
+    pub(crate) const fn alias_targets(&self) -> &HashMap<QualifiedName, QualifiedName> {
+        &self.alias_targets
     }
 
     /// The modules which stand for anonymous namespaces.
@@ -3139,7 +3155,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     },
                 );
             }
-            DiscoveredItem::Alias { alias_name, .. } => {
+            DiscoveredItem::Alias {
+                alias_name,
+                alias_for,
+            } => {
                 let mut results = self.results.borrow_mut();
                 results.names.insert(
                     id,
@@ -3148,7 +3167,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                         name: alias_name,
                     },
                 );
-                results.aliases.insert(id);
+                results.aliases.insert(id, alias_for);
             }
             DiscoveredItem::Variable { final_name } => {
                 self.results

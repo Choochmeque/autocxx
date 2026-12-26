@@ -66,6 +66,9 @@ enum UnseenWhy {
     UnnamedBase,
     /// autocxx has no class of that name.
     NoClass,
+    /// autocxx does not bind the class, so it knows its bases from bindgen's
+    /// report but not what it declares.
+    Unbound,
     /// The bases bindgen reported lead back to the class, which C++ rules
     /// out, so they are not what the compiler sees.
     Cycle,
@@ -82,6 +85,10 @@ impl Unseen {
                  instantiation"
             ),
             UnseenWhy::NoClass => format!("`{class}`, which autocxx has no class for"),
+            UnseenWhy::Unbound => format!(
+                "`{class}`, which autocxx does not bind, as for a class a `block!` directive \
+                 names, so that it does not know what the class declares"
+            ),
             UnseenWhy::Cycle => {
                 format!("`{class}`, whose bases bindgen reported as leading back to it")
             }
@@ -242,7 +249,8 @@ pub enum Held<'a> {
     Instantiation(&'a InstantiationEdge),
     /// Of a base whose own bases are not known: a name outside the graph,
     /// which a typedef naming an instantiation is, a class bindgen generated
-    /// opaque, or a base bindgen could not name which is no instantiation.
+    /// opaque, one autocxx does not bind, which may declare anything, or a
+    /// base bindgen could not name which is no instantiation.
     Unseen,
 }
 
@@ -397,6 +405,20 @@ struct ClassNode {
     unnamed: UnnamedBases,
     /// Whether bindgen generated the class opaque, which hides its bases.
     opaque: bool,
+    /// Whether autocxx does not bind the class, such as one a `block!`
+    /// directive names: its bases are known from bindgen's report, what it
+    /// declares is not.
+    unbound: bool,
+}
+
+/// The classes above one class which autocxx does not bind, each as bindgen
+/// reported it, for [`ClassGraph::of`] to keep that class's ancestry whole.
+#[derive(Clone, Debug, Default)]
+pub struct UnboundAncestry {
+    classes: Vec<(QualifiedName, ClassNode)>,
+    /// The class each typedef on the way names. A typedef of a class autocxx
+    /// does not bind is dropped with it, so it is gone from later APIs.
+    typedefs: Vec<(QualifiedName, QualifiedName)>,
 }
 
 /// The direct bases of every class in the APIs.
@@ -414,8 +436,19 @@ impl ClassGraph {
         P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>,
         P::StructAnalysis: HasPodAnalysis,
     {
-        let typedef_targets = typedef_targets(apis);
-        let classes = apis
+        let unbound_ancestries = || {
+            apis.iter().filter_map(|api| match api {
+                Api::Struct { analysis, .. } => Some(&analysis.pod().unbound_ancestry),
+                _ => None,
+            })
+        };
+        let mut typedef_targets = typedef_targets(apis);
+        for (typedef, class) in unbound_ancestries().flat_map(|above| &above.typedefs) {
+            typedef_targets
+                .entry(typedef.clone())
+                .or_insert_with(|| class.clone());
+        }
+        let mut classes: HashMap<QualifiedName, ClassNode> = apis
             .iter()
             .filter_map(|api| match api {
                 Api::Struct { name, analysis, .. } => Some((
@@ -425,7 +458,60 @@ impl ClassGraph {
                 _ => None,
             })
             .collect();
+        let unbound: Vec<(QualifiedName, ClassNode)> = unbound_ancestries()
+            .flat_map(|above| &above.classes)
+            .filter(|(class, _)| !classes.contains_key(class))
+            .map(|(class, node)| (class.clone(), node.resolved(&typedef_targets)))
+            .collect();
+        for (class, node) in unbound {
+            classes.entry(class).or_insert(node);
+        }
         Self { classes }
+    }
+
+    /// The classes above `class` for which `bound` is false, each as this
+    /// graph has it, up to the first bound class on each path: what
+    /// [`Self::of`] adds to keep the ancestry of `class` whole.
+    pub(crate) fn unbound_ancestry(
+        &self,
+        class: &QualifiedName,
+        bound: impl Fn(&QualifiedName) -> bool,
+    ) -> UnboundAncestry {
+        let above = Self::walk_up(class, |next| {
+            let passes = next == class || !bound(next);
+            self.bases(next).filter(move |_| passes)
+        });
+        let mut found = UnboundAncestry::default();
+        for next in above {
+            if next != class && bound(next) {
+                continue;
+            }
+            let Some(node) = self.classes.get(next) else {
+                continue;
+            };
+            found.typedefs.extend(
+                node.bases
+                    .iter()
+                    .filter(|edge| edge.reported != edge.resolved)
+                    .map(|edge| (edge.reported.clone(), edge.resolved.clone())),
+            );
+            if next != class {
+                found.classes.push((next.clone(), node.clone()));
+            }
+        }
+        found
+    }
+
+    /// This graph with each base also named as the class it resolves to
+    /// through `typedef_targets`.
+    pub(crate) fn resolved(&self, typedef_targets: &HashMap<QualifiedName, QualifiedName>) -> Self {
+        Self {
+            classes: self
+                .classes
+                .iter()
+                .map(|(class, node)| (class.clone(), node.resolved(typedef_targets)))
+                .collect(),
+        }
     }
 
     /// The graph of the classes in `reported`, the bases bindgen reported for
@@ -461,6 +547,7 @@ impl ClassGraph {
                     has_unnamed_base: report.any_unnamed,
                     unnamed: UnnamedBases::from_report(Some(report), &bases_of),
                     opaque: false,
+                    unbound: true,
                 };
                 (class.clone(), node)
             })
@@ -568,11 +655,24 @@ impl ClassGraph {
             .map(|edge| edge.class())
     }
 
-    /// Whether the graph holds `class`, whose direct bases it then knows: those
-    /// bindgen named in its edges and whether there are others.
+    /// The public bases whose members `class` is known to inherit: none for a
+    /// class autocxx does not bind, which may hide them.
+    pub fn inherited_publicly<'a>(
+        &'a self,
+        class: &QualifiedName,
+    ) -> impl Iterator<Item = &'a QualifiedName> {
+        let (node, _) = self.member_sight(class);
+        node.into_iter()
+            .flat_map(|node| &node.bases)
+            .filter(|edge| edge.is_public)
+            .map(BaseEdge::class)
+    }
+
+    /// Whether autocxx binds `class`, and so knows what it declares as well
+    /// as its bases.
     #[must_use]
-    pub fn holds(&self, class: &QualifiedName) -> bool {
-        self.classes.contains_key(class)
+    pub fn binds(&self, class: &QualifiedName) -> bool {
+        self.classes.get(class).is_some_and(|node| !node.unbound)
     }
 
     /// Whether `class` has a base bindgen reported but could not name, which
@@ -620,6 +720,18 @@ impl ClassGraph {
                 Some(Unseen::new(class.clone(), UnseenWhy::UnnamedBase)),
             ),
             Some(node) => (Some(node), None),
+        }
+    }
+
+    /// As [`Self::sight`], for a question about what the class declares:
+    /// nothing is seen past a class autocxx does not bind.
+    fn member_sight(&self, class: &QualifiedName) -> (Option<&ClassNode>, Option<Unseen>) {
+        match self.sight(class) {
+            (Some(node), hidden) if node.unbound => (
+                None,
+                hidden.or_else(|| Some(Unseen::new(class.clone(), UnseenWhy::Unbound))),
+            ),
+            seen => seen,
         }
     }
 
@@ -679,6 +791,7 @@ impl ClassGraph {
     ) -> Subobjects {
         let walk = SubobjectWalk {
             graph: self,
+            sight: ClassGraph::sight,
             is_target: |class: &QualifiedName| class == ancestor,
             inheritance,
             limit: 2,
@@ -791,8 +904,11 @@ impl ClassGraph {
         class: &'a QualifiedName,
         mut visit: impl FnMut(Held<'a>),
     ) {
-        let sees_bases_of =
-            |base: &QualifiedName| self.classes.get(base).filter(|node| !node.opaque);
+        let sees_bases_of = |base: &QualifiedName| {
+            self.classes
+                .get(base)
+                .filter(|node| !node.opaque && !node.unbound)
+        };
         let node_of = |next: &QualifiedName| {
             if next == class {
                 self.classes.get(next)
@@ -863,6 +979,7 @@ impl ClassGraph {
         }
         let walk = SubobjectWalk {
             graph: self,
+            sight: ClassGraph::member_sight,
             is_target: declares,
             inheritance: Inheritance::Any,
             limit: usize::MAX,
@@ -932,6 +1049,7 @@ impl ClassGraph {
         };
         let walk = SubobjectWalk {
             graph: self,
+            sight: ClassGraph::sight,
             is_target: |class: &QualifiedName| class == inner_class,
             inheritance: Inheritance::Any,
             limit: usize::MAX,
@@ -962,11 +1080,12 @@ impl ClassGraph {
     ) -> Ancestors<'a> {
         let mut unseen = None;
         let classes = Self::walk_up(class, |next| {
-            let (_, hidden) = self.sight(next);
+            let (node, hidden) = self.member_sight(next);
             let hidden =
                 hidden.filter(|hidden| hidden.why != UnseenWhy::UnnamedBase || !sees_past(next));
             unseen = unseen.take().or(hidden);
-            self.bases(next)
+            node.into_iter()
+                .flat_map(|node| node.bases.iter().map(BaseEdge::class))
         });
         Ancestors { classes, unseen }
     }
@@ -1097,10 +1216,15 @@ impl ClassGraph {
     }
 }
 
+/// [`ClassGraph::sight`] or [`ClassGraph::member_sight`].
+type Sight = for<'g> fn(&'g ClassGraph, &QualifiedName) -> (Option<&'g ClassNode>, Option<Unseen>);
+
 /// A walk up the bases of a class gathering base subobjects of the classes
 /// `is_target` accepts, no further up than the first on each path.
 struct SubobjectWalk<'a, T> {
     graph: &'a ClassGraph,
+    /// What the graph sees of each class on the way.
+    sight: Sight,
     is_target: T,
     inheritance: Inheritance,
     /// How many to stop at.
@@ -1131,7 +1255,7 @@ impl<T: Fn(&QualifiedName) -> bool> SubobjectWalk<'_, T> {
         if depth == 0 {
             return Some(Unseen::new(class.clone(), UnseenWhy::Cycle));
         }
-        let (node, mut unseen) = self.graph.sight(class);
+        let (node, mut unseen) = (self.sight)(self.graph, class);
         let Some(node) = node else {
             return unseen;
         };
@@ -1190,6 +1314,16 @@ struct Gathered {
 }
 
 impl ClassNode {
+    /// This node with each base also named as the class it resolves to
+    /// through `typedef_targets`.
+    fn resolved(&self, typedef_targets: &HashMap<QualifiedName, QualifiedName>) -> Self {
+        let mut node = self.clone();
+        for edge in &mut node.bases {
+            edge.resolved = resolve_typedefs(typedef_targets, &edge.reported);
+        }
+        node
+    }
+
     fn new(pod: &PodAnalysis, typedef_targets: &HashMap<QualifiedName, QualifiedName>) -> Self {
         let bases = pod
             .bases
@@ -1213,6 +1347,7 @@ impl ClassNode {
             has_unnamed_base: pod.has_unnamed_base,
             unnamed: pod.unnamed_bases.clone(),
             opaque: matches!(pod.kind, TypeKind::Opaque),
+            unbound: false,
         }
     }
 }
@@ -2344,6 +2479,7 @@ mod tests {
                 ..UnnamedBases::default()
             },
             opaque,
+            unbound: false,
         }
     }
 
@@ -2653,5 +2789,148 @@ mod tests {
         // `Alias` is no class of the graph, so it is unseen; the base naming
         // the class itself closes a cycle, which the walk does not follow.
         assert_eq!(held(&g, "D"), ["?", "?"]);
+    }
+
+    /// As [`graph`], where autocxx binds no class in `unbound`.
+    fn graph_with_unbound(classes: Vec<(&str, Vec<BaseEdge>)>, unbound: &[&str]) -> ClassGraph {
+        let mut g = graph(classes);
+        for (class, node) in &mut g.classes {
+            node.unbound = unbound.contains(&class.to_cpp_name().as_str());
+            node.reported_order = (0..node.bases.len()).collect();
+        }
+        g
+    }
+
+    fn unbound_at(class: &str) -> Unseen {
+        Unseen::new(qn(class), UnseenWhy::Unbound)
+    }
+
+    #[test]
+    fn an_unbound_class_keeps_the_ancestry_whole() {
+        let g = graph_with_unbound(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("D", vec![base("B")]),
+            ],
+            &["B"],
+        );
+        assert_eq!(reaches(&g, "D", "A"), Answer::Yes);
+        assert_eq!(g.derives_from(&qn("D"), &qn("A")), Answer::Yes);
+        assert_eq!(
+            subobjects(&g, "D", "A", Inheritance::Any).exactly_one(),
+            Answer::Yes
+        );
+        assert!(g.binds(&qn("D")));
+        assert!(!g.binds(&qn("B")));
+        assert!(!g.binds(&qn("Elsewhere")));
+    }
+
+    #[test]
+    fn what_an_unbound_class_declares_is_unknown() {
+        let g = graph_with_unbound(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("D", vec![base("B")]),
+            ],
+            &["B"],
+        );
+        assert_eq!(
+            look_up(&g, "D", &["A"]),
+            MemberLookup::Unknown(unbound_at("B"))
+        );
+        assert_eq!(look_up(&g, "D", &["D"]), MemberLookup::Found(qn("D")));
+        let d = qn("D");
+        let ancestors = g.self_and_ancestors(&d);
+        assert_eq!(ancestors.unseen, Some(unbound_at("B")));
+        assert_eq!(names(ancestors.classes.into_iter()), ["D", "B"]);
+        let mut held = Vec::new();
+        g.base_subobjects(&d, |found| held.push(matches!(found, Held::Unseen)));
+        assert_eq!(held, [true]);
+    }
+
+    #[test]
+    fn nothing_is_looked_up_past_an_unbound_class_with_an_unnamed_base() {
+        let mut g = graph_with_unbound(
+            vec![
+                ("A", Vec::new()),
+                ("B", vec![base("A")]),
+                ("D", vec![base("B")]),
+            ],
+            &["B"],
+        );
+        if let Some(node) = g.classes.get_mut(&qn("B")) {
+            node.has_unnamed_base = true;
+        }
+        assert_eq!(
+            look_up(&g, "D", &["A"]),
+            MemberLookup::Unknown(unnamed_at("B"))
+        );
+    }
+
+    #[test]
+    fn the_unbound_ancestry_stops_at_bound_classes() {
+        let reports = [
+            (
+                qn("D"),
+                BaseClasses {
+                    named: vec![reported_base("B", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+            (
+                qn("B"),
+                BaseClasses {
+                    named: vec![reported_base("A", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+            (
+                qn("A"),
+                BaseClasses {
+                    named: vec![reported_base("Top", false, true)],
+                    count: 1,
+                    ..BaseClasses::default()
+                },
+            ),
+        ];
+        let g = graph_from_reports(&reports);
+        let bound = [qn("D"), qn("A")];
+        let found = g.unbound_ancestry(&qn("D"), |class| bound.contains(class));
+        let found: Vec<_> = found
+            .classes
+            .iter()
+            .map(|(class, _)| class.to_cpp_name())
+            .collect();
+        assert_eq!(found, ["B"]);
+        let none = g.unbound_ancestry(&qn("A"), |class| bound.contains(class));
+        assert!(none.classes.is_empty());
+    }
+
+    #[test]
+    fn the_unbound_ancestry_follows_typedefs() {
+        let reported = |base: &str| BaseClasses {
+            named: vec![reported_base(base, false, true)],
+            count: 1,
+            ..BaseClasses::default()
+        };
+        let reports = [(qn("D"), reported("BT")), (qn("B"), reported("A"))];
+        let targets = std::iter::once((qn("BT"), qn("B"))).collect();
+        let g = graph_from_reports(&reports).resolved(&targets);
+        let found = g.unbound_ancestry(&qn("D"), |class| *class == qn("D"));
+        assert_eq!(found.typedefs, [(qn("BT"), qn("B"))]);
+        assert_eq!(names(found.classes.iter().map(|(class, _)| class)), ["B"]);
+    }
+
+    #[test]
+    fn each_unbound_class_is_described() {
+        assert_eq!(
+            unbound_at("B").describe(),
+            "`B`, which autocxx does not bind, as for a class a `block!` directive names, so \
+             that it does not know what the class declares"
+        );
     }
 }

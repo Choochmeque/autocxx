@@ -241,11 +241,11 @@ fn instantiation_virtuals(
 /// The bases of `class` whose members autocxx does not read, described for a
 /// note: a class template specialization other than one instantiated from the
 /// primary template, an instantiation of a template which has bases of its
-/// own, a base bindgen could not name and a base autocxx has no class for.
+/// own, a base bindgen could not name and a base autocxx does not bind.
 fn unread_bases(graph: &ClassGraph, class: &QualifiedName) -> Vec<String> {
     let mut unread: Vec<String> = graph
         .bases(class)
-        .filter(|base| !graph.holds(base))
+        .filter(|base| !graph.binds(base))
         .map(|base| format!("`{}`", base.to_cpp_name()))
         .collect();
     unread.extend(
@@ -375,8 +375,8 @@ impl HasFieldsAndBases for ResolvedBases<'_> {
 /// template. One whose members autocxx does not read is recorded with the
 /// class, which is then not taken to have no virtual destructor.
 ///
-/// A base autocxx has no class for is an unread base too: its destructor
-/// may be virtual.
+/// A base autocxx does not bind is an unread base too: its destructor may
+/// be virtual.
 fn polymorphic_classes(
     apis: &ApiVec<FnPrePhase3>,
     parse_callback_results: &ParseCallbackResults,

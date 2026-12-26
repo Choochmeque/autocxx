@@ -10,6 +10,7 @@ mod access_gate_test;
 mod anonymous_enumerators_test;
 mod anonymous_namespace_test;
 mod attributes_test;
+mod blocked_bases_test;
 mod builder_modifiers;
 mod calling_convention_test;
 mod class_template_enums_test;
