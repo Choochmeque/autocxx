@@ -528,3 +528,43 @@ fn test_subclass_abstract_through_a_blocked_base_is_refused() {
         ],
     );
 }
+
+/// An explicit instantiation of a class template has the members the template
+/// declares, so a class deriving from one or holding one gets the constructors
+/// C++ declares for it implicitly, and one inheriting a pure virtual function
+/// from one is abstract by that name.
+#[test]
+fn test_explicit_instantiation_is_seen_as_an_implicit_one_is() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct uc_XT { T held{}; };
+        template struct uc_XT<int32_t>;
+        struct uc_XD : uc_XT<int32_t> { int32_t n = 1; };
+        struct uc_XH { uc_XT<int32_t> f; int32_t n = 2; };
+        template <class T> struct uc_XP {
+            virtual ~uc_XP() {}
+            virtual void pure() = 0;
+            T held{};
+        };
+        template struct uc_XP<int32_t>;
+        struct uc_XA : uc_XP<int32_t> {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uc_XD::new().within_unique_ptr();
+            moveit! { let copy = autocxx::moveit::new::copy(&*d); }
+            assert_eq!(copy.n(), 1);
+            let h = ffi::uc_XH::new().within_unique_ptr();
+            moveit! { let copy = autocxx::moveit::new::copy(&*h); }
+            assert_eq!(copy.n(), 2);
+        },
+        quote! { generate!("uc_XD") generate!("uc_XH") generate!("uc_XA") },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "It inherits the pure virtual function `pure` from `uc_XP<".to_string(),
+        ])])),
+        None,
+    );
+}

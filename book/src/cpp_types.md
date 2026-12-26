@@ -1694,8 +1694,10 @@ instantiation bases of `B` both declare, which C++ finds ambiguous on `B`.
 `B` gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only
 through a virtual base. Nothing is bound from an
-instantiation of a partial specialization or from an explicit specialization
-or instantiation, whose members need not be the ones the template declares.
+instantiation of a partial specialization or from an explicit specialization,
+whose members need not be the ones the template declares. An explicit
+instantiation, `template struct S<A>;`, has the template's members and binds as
+any other.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
 

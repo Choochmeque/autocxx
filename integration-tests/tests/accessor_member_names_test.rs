@@ -160,3 +160,137 @@ fn test_static_member_keeps_its_name_beside_an_instantiation_member() {
         None,
     );
 }
+
+/// An explicit instantiation of a class template is the class an implicit one
+/// makes, wherever the header instantiates it and whether a macro writes it.
+/// A class deriving from one keeps its setters.
+#[test]
+fn test_setter_is_kept_beside_an_explicit_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct an_X { T held{}; T get() const { return held; } };
+        template struct an_X<int8_t>;
+        struct an_X1 : an_X<int8_t> { an_X1() {} int32_t a = 1; };
+        struct an_X2 : an_X<int16_t> { an_X2() {} int32_t b = 1; };
+        template struct an_X<int16_t>;
+        extern template struct an_X<int32_t>;
+        struct an_X3 : an_X<int32_t> { an_X3() {} int32_t c = 1; };
+        template <class T> struct an_Empty {};
+        template /* the template's */ struct an_Empty<an_X<int8_t>>;
+        struct an_X4 : an_Empty<an_X<int8_t>> { an_X4() {} int32_t d = 1; };
+        #define AN_INSTANTIATE(T) template struct an_X<T>;
+        AN_INSTANTIATE(int64_t)
+        struct an_X5 : an_X<int64_t> { an_X5() {} int32_t e = 1; };
+        #define AN_TEMPLATE template
+        AN_TEMPLATE struct an_X<uint8_t>;
+        struct an_X6 : an_X<uint8_t> { an_X6() {} int32_t f = 1; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut x1 = ffi::an_X1::new().within_unique_ptr();
+            x1.pin_mut().set_a(11);
+            assert_eq!(x1.a(), 11);
+            let mut x2 = ffi::an_X2::new().within_unique_ptr();
+            x2.pin_mut().set_b(12);
+            assert_eq!(x2.b(), 12);
+            let mut x3 = ffi::an_X3::new().within_unique_ptr();
+            x3.pin_mut().set_c(13);
+            assert_eq!(x3.c(), 13);
+            let mut x4 = ffi::an_X4::new().within_unique_ptr();
+            x4.pin_mut().set_d(14);
+            assert_eq!(x4.d(), 14);
+            let mut x5 = ffi::an_X5::new().within_unique_ptr();
+            x5.pin_mut().set_e(15);
+            assert_eq!(x5.e(), 15);
+            let mut x6 = ffi::an_X6::new().within_unique_ptr();
+            x6.pin_mut().set_f(16);
+            assert_eq!(x6.f(), 16);
+        },
+        quote! {
+            generate!("an_X1") generate!("an_X2") generate!("an_X3")
+            generate!("an_X4") generate!("an_X5") generate!("an_X6")
+        },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "autocxx generated no setter".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// The members of an explicit instantiation are the template's, so one of the
+/// setter's name keeps it and a class deriving from it has them bound.
+#[test]
+fn test_explicit_instantiation_member_keeps_the_setter_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct an_Y {
+            T v{};
+            int32_t got = 0;
+            void set_n(int32_t x) { got = x; }
+            int32_t gotv() const { return got; }
+        };
+        template struct an_Y<int32_t>;
+        struct an_YD : an_Y<int32_t> { an_YD() {} int32_t n = 2; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut d = ffi::an_YD::new().within_unique_ptr();
+            d.pin_mut().set_n(4);
+            assert_eq!(d.gotv(), 4);
+            assert_eq!(d.n(), 2);
+        },
+        quote! {
+            concrete!("an_Y<int32_t>", AnYInt)
+            instantiable!("AnYInt")
+            generate!("an_YD")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx generated no setter: `an_YD` already has a member called `set_n`.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// An explicit specialization declares members of its own, also one a macro
+/// writes, so a class deriving from one has its setter withheld.
+#[test]
+fn test_setter_is_withheld_beside_an_explicit_specialization() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <class T> struct an_Z { T held{}; };
+        template /* its own */ <> struct an_Z<int8_t> { void set_a(int32_t) {} };
+        struct an_Z1 : an_Z<int8_t> { an_Z1() {} int32_t a = 1; };
+        #define AN_SPECIALIZE(T, M) template <> struct an_Z<T> { void M(int32_t) {} };
+        AN_SPECIALIZE(int16_t, set_b)
+        struct an_Z2 : an_Z<int16_t> { an_Z2() {} int32_t b = 1; };
+        #define AN_TEMPLATE template
+        AN_TEMPLATE <> struct an_Z<int32_t> { void set_c(int32_t) {} };
+        struct an_Z3 : an_Z<int32_t> { an_Z3() {} int32_t c = 1; };
+    "};
+    let withheld = |class: &str, setter: &str| {
+        format!("autocxx generated no setter: `{class}` may have a member called `{setter}`")
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::an_Z1::new().within_unique_ptr().a(), 1);
+            assert_eq!(ffi::an_Z2::new().within_unique_ptr().b(), 1);
+            assert_eq!(ffi::an_Z3::new().within_unique_ptr().c(), 1);
+        },
+        quote! { generate!("an_Z1") generate!("an_Z2") generate!("an_Z3") },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            withheld("an_Z1", "set_a"),
+            withheld("an_Z2", "set_b"),
+            withheld("an_Z3", "set_c"),
+        ])])),
+        None,
+    );
+}

@@ -211,8 +211,7 @@ pub enum InstantiationBaseMembers {
     /// Defined by a partial specialization, whose members are not the
     /// template's.
     PartialSpecialization,
-    /// Declared where the program spells it out, as an explicit
-    /// specialization with members of its own or an explicit instantiation.
+    /// An explicit specialization, with members of its own.
     ExplicitSpecialization,
     /// A specialization of a standard library template.
     Standard,
@@ -229,10 +228,9 @@ impl InstantiationBaseMembers {
                 "it is instantiated from a partial specialization, whose members are not the ones \
                  the class template declares",
             ),
-            Self::ExplicitSpecialization => Some(
-                "it is an explicit specialization or instantiation, which autocxx cannot tell \
-                 apart. An explicit specialization declares members of its own",
-            ),
+            Self::ExplicitSpecialization => {
+                Some("it is an explicit specialization, which declares members of its own")
+            }
             Self::Standard => Some(
                 "it is a standard library template, whose instantiations autocxx binds through \
                  their own surface if at all",
