@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-71961579.js";
+            window.path_to_searchindex_js = "searchindex-63d1dbd9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -7636,23 +7636,40 @@ assert_eq!(ffi::NEXT, 65);
 assert_eq!(ffi::RATIO, 1.5);         // f64
 assert_eq!(ffi::VERSION, b"2.1\0");  // &amp;[u8; 4], with its terminating NUL</code></pre>
 <ul>
-<li>An integer’s type comes from its value: <code>u32</code> where it fits and is not
-negative, <code>i32</code> where it is negative and a 64-bit integer where it needs the
-width. A suffix such as <code>u</code> or <code>LL</code> is not looked at. A single literal above
-the largest signed 64-bit integer, such as <code>0xffffffffffffffffULL</code>, is a
-<code>u64</code>; an expression whose value is, such as <code>(1ULL &lt;&lt; 63)</code>, arrives
-wrapped to a negative <code>i64</code>. Bind a <code>constexpr</code> variable for such a value. A
-character is a <code>u8</code>.</li>
+<li>An integer expression has the value C++ gives it. Its literals have the types
+their suffix, base and value give them, and an unsigned one wraps at its
+width: <code>(~0U)</code> is 4294967295, <code>(1 &lt;&lt; 31)</code> is negative and <code>(1ULL &lt;&lt; 63)</code> is
+2<sup>63</sup>. Below C++20, <code>cl.exe</code> agrees on every literal only with
+<code>/permissive-</code>: without it <code>4294967295</code> is an <code>unsigned long</code>, so
+<code>(4294967295 + 1)</code> is 0 in your C++ and 4294967296 in Rust.</li>
+<li>The constant’s type comes from that value: <code>u32</code> where it fits and is not
+negative, <code>i32</code> where it is negative and fits, <code>u64</code> or <code>i64</code> where it needs
+the width. So a suffix such as <code>u</code> or <code>LL</code> widens no constant on its own.</li>
+<li>An integer divided by zero has no value and no constant, nor has <code>%</code> on a
+floating-point number, as in <code>(5.5 % 2)</code>. A character is a <code>u8</code>.</li>
 <li>A string is a byte array with a terminating NUL added, so it converts with
 <a href="https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul"><code>CStr::from_bytes_with_nul</code></a>
 unless it holds a NUL of its own. A wide string (<code>L"..."</code>, <code>u"..."</code>) arrives
 as UTF-8 bytes, not as C++ stores it.</li>
-<li>A macro may use macros defined before it, as <code>NEXT</code> does. One whose value
-the parser cannot work out does not appear: a macro taking arguments
-(<code>#define SQUARE(x) ((x) * (x))</code>), one with a cast in it
+<li>A macro may use other macros, as <code>NEXT</code> does, also ones defined after it.
+Their names are replaced by their tokens, as C++ does: with
+<code>#define SUM 1 + 2</code>, <code>(SUM * 3)</code> is <code>7</code>. One whose expansion is longer than
+16384 tokens stands as its value instead, as if it were parenthesized, so
+precedence may differ from C++ where another macro uses it.</li>
+<li>A macro may use the compiler’s own macros and those you pass with <code>-D</code> too,
+as in <code>#define LARGEST __INT_MAX__</code>. These give no constants themselves.</li>
+<li>A macro whose value the parser cannot work out does not appear: one taking
+arguments (<code>#define SQUARE(x) ((x) * (x))</code>), one with a cast in it
 (<code>#define FLAG ((unsigned char)7)</code>), <code>true</code> and <code>false</code>, one naming a
 function, a variable or a type, and one with no value. Give C++ a
 <code>constexpr</code> variable or an inline function of that value and bind that.</li>
+<li>A macro defined more than once has its last definition, for itself and for
+the macros that use it: <code>#define LIMIT 1</code>, <code>#undef LIMIT</code>,
+<code>#define LIMIT 2</code> gives <code>ffi::LIMIT</code> as <code>2</code>. A definition inside a skipped
+<code>#if</code> block does not count.</li>
+<li>The parser does not see <code>#undef</code>. A macro undefined and not defined again
+keeps its last definition, for itself and for the macros that use it, though
+C++ code after your headers can no longer use it.</li>
 </ul>
 <h3 id="ifdef"><a class="header" href="#ifdef"><code>#ifdef</code></a></h3>
 <p>Your headers are read with the macros you pass, so code inside <code>#ifdef FOO</code> is
