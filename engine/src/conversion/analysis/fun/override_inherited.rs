@@ -13,7 +13,7 @@ use autocxx_parser::{same_cpp_name, IncludeCppConfig};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use super::{look_up_member, FnPrePhase1, MemberLookup};
+use super::{look_up_member, Ambiguity, FnPrePhase1, MemberLookup};
 use crate::conversion::api::{Api, NestedCppNames};
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::class_graph::{ClassGraph, Unseen};
@@ -135,7 +135,7 @@ impl InheritedLookup {
     #[must_use]
     pub fn find(&self, class: &QualifiedName, name: &str) -> Found {
         let lookup = self.look_up(class, name);
-        let MemberLookup::Found(found) = &lookup else {
+        let Some(found) = lookup.one_class() else {
             return Found {
                 lookup,
                 through_using: None,
@@ -145,7 +145,12 @@ impl InheritedLookup {
         let key = (found.clone(), name.to_string());
         match self.usings.get(&key) {
             Some(Some((base, visibility))) if !self.own_functions.contains(&key) => Found {
-                lookup: MemberLookup::Found(base.clone()),
+                lookup: match lookup {
+                    MemberLookup::Ambiguous(_) => {
+                        MemberLookup::Ambiguous(Ambiguity::Subobjects(base.clone()))
+                    }
+                    _ => MemberLookup::Found(base.clone()),
+                },
                 through_using: Some((found.clone(), *visibility)),
                 unfollowed_using: None,
             },
