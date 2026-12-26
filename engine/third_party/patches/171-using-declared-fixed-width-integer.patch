@@ -1,0 +1,88 @@
+Subject: Resolve a fixed-width integer named through a using-declaration
+
+`<cstdint>` brings `int32_t` into `std` with `using ::int32_t;`, so the two
+names are one typedef. `void f(int32_t)` was bound over `i32`, which
+codegen picks by the typedef's name, while `void f(std::int32_t)` lost the
+typedef and was bound over the builtin it is an alias of: `int`.
+
+An alias of a builtin now matches where its name, or the name of an alias it
+is declared through, is one codegen binds as a fixed-width integer. The names
+are in one table, `fixed_width_integer`, which `type_from_named` reads too.
+Any other alias of a builtin still falls through, one called `int32_t` in a
+namespace included.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index a20b974..44080c5 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8700,22 +8700,32 @@ pub(crate) mod utils {
+         syn::parse_quote! { #ident }
+     }
+ 
++    /// The Rust integer a fixed-width typedef of `<stdint.h>` is bound as,
++    /// whatever builtin type it is an alias of on the target.
++    pub(crate) fn fixed_width_integer(name: &str) -> Option<&'static str> {
++        Some(match name {
++            "int8_t" => "i8",
++            "uint8_t" => "u8",
++            "int16_t" => "i16",
++            "uint16_t" => "u16",
++            "int32_t" => "i32",
++            "uint32_t" => "u32",
++            "int64_t" => "i64",
++            "uint64_t" => "u64",
++            _ => return None,
++        })
++    }
++
+     pub(crate) fn type_from_named(
+         ctx: &BindgenContext,
+         name: &str,
+     ) -> Option<syn::Type> {
+         // FIXME: We could use the inner item to check this is really a
+         // primitive type but, who the heck overrides these anyway?
++        if let Some(integer) = fixed_width_integer(name) {
++            return Some(primitive_ty(ctx, integer));
++        }
+         Some(match name {
+-            "int8_t" => primitive_ty(ctx, "i8"),
+-            "uint8_t" => primitive_ty(ctx, "u8"),
+-            "int16_t" => primitive_ty(ctx, "i16"),
+-            "uint16_t" => primitive_ty(ctx, "u16"),
+-            "int32_t" => primitive_ty(ctx, "i32"),
+-            "uint32_t" => primitive_ty(ctx, "u32"),
+-            "int64_t" => primitive_ty(ctx, "i64"),
+-            "uint64_t" => primitive_ty(ctx, "u64"),
+-
+             "size_t" if ctx.options().size_t_is_usize => {
+                 primitive_ty(ctx, "usize")
+             }
+diff --git a/ir/context.rs b/ir/context.rs
+index 564fcda..751a544 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -37,6 +37,7 @@ use crate::callbacks::{
+     OverloadedOperatorFunction,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
++use crate::codegen::utils::fixed_width_integer;
+ use crate::codegen::CodegenError;
+ use crate::ir::item::ItemCanonicalName;
+ use crate::BindgenOptions;
+@@ -2799,11 +2800,15 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         //
+         // The exception is a pointer whose alias says what it is, as `va_list`
+         // does where it is `char *`: on arm64 Apple platforms and on Windows.
++        // So is a fixed-width integer: `std::int32_t` is `int32_t`, which
++        // codegen binds by its name, and not the `int` it is on one target.
+         let canonical = named.canonical_type();
+         let declaration = canonical.declaration();
+         if !declaration.is_valid() {
+             return self.using_declared_alias(&candidates, &canonical, |alias| {
+-                self.alias_is_known_by_name(alias)
++                self.alias_is_known_by_name(alias) ||
++                    is_outside_namespaces_and_classes(alias) &&
++                        fixed_width_integer(&alias.spelling()).is_some()
+             });
+         }
+         let mut matches = candidates.iter().filter(|candidate| {
