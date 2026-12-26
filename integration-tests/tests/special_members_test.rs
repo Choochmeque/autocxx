@@ -1512,3 +1512,84 @@ fn test_no_move_by_the_copy_where_a_constructor_template_takes_the_member() {
         &[],
     );
 }
+
+/// C++ declares no move constructor for a class declaring a copy assignment
+/// operator, but moving one selects its copy
+/// constructor ([class.copy.ctor]/8), so it can still be moved, and so can a
+/// class holding one or deriving from one. It moves exactly where that copy
+/// constructor is callable: one holding a member whose move constructor is
+/// deleted still moves, and one holding a `std::unique_ptr` neither moves nor
+/// copies, though a move of each member would compile.
+#[test]
+fn test_copy_assignment_class_moves_by_copying_as_a_member_and_a_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        struct sm_CA {
+            sm_CA() {}
+            sm_CA& operator=(const sm_CA&) { return *this; }
+            int32_t get() const { return v; }
+            void set(int32_t value) { v = value; }
+            int32_t v = 14;
+        };
+        struct sm_HoldsCA {
+            sm_CA c;
+            void set(int32_t v) { c.v = v; }
+            int32_t get() const { return c.v; }
+        };
+        struct sm_DerivesCA : sm_CA {
+            void set(int32_t value) { v = value; }
+            int32_t get() const { return v; }
+        };
+        struct sm_NM {
+            sm_NM() {}
+            sm_NM(const sm_NM& other) : v(other.v), copies(other.copies + 1) {}
+            sm_NM(sm_NM&&) = delete;
+            int32_t v = 0;
+            int32_t copies = 0;
+        };
+        struct sm_CAN {
+            sm_CAN() {}
+            sm_CAN& operator=(const sm_CAN&) { return *this; }
+            sm_NM m;
+            void set(int32_t v) { m.v = v; }
+            int32_t get() const { return m.v; }
+            int32_t copies() const { return m.copies; }
+        };
+        struct sm_CAU {
+            sm_CAU() {}
+            sm_CAU& operator=(const sm_CAU&) { return *this; }
+            std::unique_ptr<int32_t> p;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            static_assertions::assert_impl_all!(ffi::sm_CA: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_HoldsCA: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_impl_all!(ffi::sm_DerivesCA: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            let mut source = ffi::sm_CA::new().within_box();
+            source.as_mut().set(42);
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 42);
+            let mut source = ffi::sm_HoldsCA::new().within_box();
+            source.as_mut().set(43);
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 43);
+            let mut source = ffi::sm_DerivesCA::new().within_box();
+            source.as_mut().set(44);
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 44);
+            static_assertions::assert_impl_all!(ffi::sm_CAN: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            static_assertions::assert_not_impl_any!(ffi::sm_CAU: autocxx::moveit::MoveNew, autocxx::moveit::CopyNew);
+            let mut source = ffi::sm_CAN::new().within_box();
+            source.as_mut().set(45);
+            moveit! { let moved = autocxx::moveit::new::mov(source); }
+            assert_eq!(moved.get(), 45);
+            assert_eq!(moved.copies(), 1);
+        },
+        &["sm_CA", "sm_HoldsCA", "sm_DerivesCA", "sm_CAN", "sm_CAU"],
+        &[],
+    );
+}
