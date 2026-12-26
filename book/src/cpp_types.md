@@ -113,7 +113,11 @@ static data member's setter is an associated function of the class instead; see
 
 Where the class already has something called `set_<name>` - a member function
 of its own or of a base, whatever its access, or another member whose getter
-has that name - that keeps the name and the member gets no setter. So does a
+has that name - that keeps the name and the member gets no setter. A class
+template instantiation among the bases counts as a base here. Where a base has
+bases `autocxx` does not see, such as those a class template gives its
+instantiations, one of them may declare the name, and the member gets no
+setter either. So does a
 member whose setter would take a name the numbering of
 [overloads](cpp_functions.md#overloads---and-identifiers-ending-in-digits) may
 give: a member `x1` gets no setter beside a member function `set_x`, whose
@@ -1690,8 +1694,10 @@ instantiation bases of `B` both declare, which C++ finds ambiguous on `B`.
 `B` gets nothing from an instantiation it holds more than once, whatever the
 access or virtuality of the paths to each copy, nor from one it reaches only
 through a virtual base. Nothing is bound from an
-instantiation of a partial specialization or from an explicit specialization
-or instantiation, whose members need not be the ones the template declares.
+instantiation of a partial specialization or from an explicit specialization,
+whose members need not be the ones the template declares. An explicit
+instantiation, `template struct S<A>;`, has the template's members and binds as
+any other.
 Nor is anything bound from a standard library template. The members of a named base beside the instantiation
 are still not bound on `B`.
 

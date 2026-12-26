@@ -496,25 +496,39 @@ pub enum SetterClash {
     Member { setter: String },
     /// Members called `stem`, whose overloads are numbered into `setter`.
     NumberedOverload { setter: String, stem: String },
+    /// A member called `setter` the class may inherit through `unseen`, a
+    /// class whose bases autocxx does not see, described for a note.
+    MaybeMember { setter: String, unseen: String },
 }
 
 /// What `name` would collide with as the name of a setter of `class`: a member
 /// of that name, or members whose numbered overloads may take it. `set_x1`
-/// is the second overload of a `set_x`, so it is withheld beside one.
+/// is the second overload of a `set_x`, so it is withheld beside one. A setter
+/// is autocxx's own name, so a member C++ declares keeps it, and so does one
+/// the class may inherit where autocxx cannot see.
 pub fn setter_name_clash(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,
 ) -> Option<SetterClash> {
-    if has_member(class, name, parse_callback_results) {
-        return Some(SetterClash::Member {
-            setter: name.to_string(),
-        });
+    match member_named(class, name, parse_callback_results) {
+        Answer::Yes => {
+            return Some(SetterClash::Member {
+                setter: name.to_string(),
+            })
+        }
+        Answer::Unknown(unseen) => {
+            return Some(SetterClash::MaybeMember {
+                setter: name.to_string(),
+                unseen: unseen.describe_from(class),
+            })
+        }
+        Answer::No => {}
     }
     let mut stem = name;
     while let Some(shorter) = stem.strip_suffix(|c: char| c.is_ascii_digit()) {
         stem = shorter;
-        if has_member(class, stem, parse_callback_results) {
+        if member_named(class, stem, parse_callback_results).is_yes() {
             return Some(SetterClash::NumberedOverload {
                 setter: name.to_string(),
                 stem: stem.to_string(),
@@ -526,42 +540,46 @@ pub fn setter_name_clash(
 
 /// Whether `class` has a member `name` which becomes or hides a Rust method of
 /// that name: a member function, member function template or using-declaration
-/// of its own or of a base, or a data member of its own, static or not, whose
-/// getter is one.
+/// of its own, of a base or of a class template instantiation among its bases,
+/// or a data member of its own, static or not, whose getter is one.
+fn member_named(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> Answer {
+    if has_data_member(class, name, parse_callback_results) {
+        return Answer::Yes;
+    }
+    parse_callback_results
+        .class_graph()
+        .reported_member_in_ancestry(class, |current| {
+            declares_method(current, name, parse_callback_results)
+        })
+}
+
+/// As [`member_named`], of the class and the bases bindgen names only: what
+/// an instantiation declares is bound on the class where an `instantiable!`
+/// directive asks for it, so it does not rename a member which is bound
+/// without one.
 pub fn has_member(
     class: &QualifiedName,
     name: &str,
     parse_callback_results: &ParseCallbackResults,
 ) -> bool {
-    let bases_of = |current: &QualifiedName| {
-        parse_callback_results
-            .get_bases(current)
+    let graph = parse_callback_results.class_graph();
+    has_data_member(class, name, parse_callback_results)
+        || ClassGraph::walk_up(class, |next| graph.bases(next))
             .into_iter()
-            .flat_map(|bases| bases.named.iter().map(|base| &base.name))
-    };
-    ClassGraph::walk_up(class, bases_of)
-        .into_iter()
-        .any(|current| {
-            parse_callback_results
-                .member_address_facts(current, name)
-                .is_some()
-                || parse_callback_results
-                    .member_function_templates(current)
-                    .iter()
-                    .any(|template| template.name == name)
-                || parse_callback_results
-                    .usings()
-                    .class_declares(current, name)
-                || parse_callback_results
-                    .template_member_functions(current)
-                    .iter()
-                    .any(|function| function.name == name)
-                || parse_callback_results
-                    .template_static_data_members(current)
-                    .iter()
-                    .any(|member| member.is_public && member.cpp_name == name)
-        })
-        || parse_callback_results.has_public_static_data_member(class, name)
+            .any(|current| declares_method(current, name, parse_callback_results))
+}
+
+/// Whether `class` itself has a data member `name`, static or not.
+fn has_data_member(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> bool {
+    parse_callback_results.has_public_static_data_member(class, name)
         || parse_callback_results
             .data_members(class)
             .unwrap_or_default()
@@ -569,6 +587,31 @@ pub fn has_member(
             .any(|member| {
                 member.cpp_name.as_deref() == Some(name) || member.name.as_deref() == Some(name)
             })
+}
+
+/// Whether `class` itself declares a member `name` other than a data member
+/// of its own: for a class template, that of its instantiations.
+fn declares_method(
+    class: &QualifiedName,
+    name: &str,
+    parse_callback_results: &ParseCallbackResults,
+) -> bool {
+    parse_callback_results
+        .member_address_facts(class, name)
+        .is_some()
+        || parse_callback_results
+            .member_function_templates(class)
+            .iter()
+            .any(|template| template.name == name)
+        || parse_callback_results.usings().class_declares(class, name)
+        || parse_callback_results
+            .template_member_functions(class)
+            .iter()
+            .any(|function| function.name == name)
+        || parse_callback_results
+            .template_static_data_members(class)
+            .iter()
+            .any(|member| member.is_public && member.cpp_name == name)
 }
 
 /// The synthesized setter, written as bindgen writes a non-`const` method so
@@ -630,6 +673,10 @@ pub fn withheld_setter_text(self_ty: &QualifiedName, clash: &SetterClash) -> Str
         SetterClash::NumberedOverload { setter, stem } => format!(
             "autocxx generated no setter: `{setter}` could be the name of a numbered overload of `{}`.",
             self_ty.as_cpp_name().member(stem).written()
+        ),
+        SetterClash::MaybeMember { setter, unseen } => format!(
+            "autocxx generated no setter: `{class_name}` may have a member called `{setter}`, \
+             and autocxx cannot tell: {unseen}."
         ),
     }
 }

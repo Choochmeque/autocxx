@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod access_gate_test;
+mod accessor_member_names_test;
 mod anonymous_enumerators_test;
 mod anonymous_namespace_test;
 mod attributes_test;

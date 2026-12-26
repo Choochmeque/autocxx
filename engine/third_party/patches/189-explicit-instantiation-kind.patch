@@ -1,0 +1,98 @@
+Subject: Tell an explicit instantiation from an explicit specialization
+
+`InstantiationKind::Explicit` stood for a specialization the program spells
+out, whether an explicit specialization or an explicit instantiation:
+
+    template <class T> struct S { T t; };
+    template <> struct S<int> { int i; };   // members of its own
+    template struct S<long>;                // the primary template's
+
+The second names the class an implicit instantiation makes ([temp.explicit]),
+so a consumer which took it for a specialization knew less about `S<long>`
+than about an `S<short>` nothing instantiates explicitly.
+
+An explicit instantiation of the primary template is now reported as
+`Implicit`. One of a partial specialization was already `Partial`. libclang
+has no query to tell the two apart, but the declaration's tokens do: only a
+specialization has a body. One a macro writes so that its tokens do not say
+stays `Explicit`.
+
+This holds for a base class and for the type of a data member. The generated
+code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index c727876..0c20616 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -2763,16 +2763,16 @@ pub struct OverriddenTemplateMember {
+ /// whether its members are the ones the primary template declares.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+ pub enum InstantiationKind {
+-    /// Instantiated implicitly from the primary template:
+-    /// `template <class T> struct S {};` used as `S<int>`.
++    /// Instantiated from the primary template:
++    /// `template <class T> struct S {};` used as `S<int>`, also where the
++    /// program instantiates it explicitly, `template struct S<int>;`.
+     Implicit,
+     /// Instantiated from a partial specialization:
+     /// `template <class T> struct S<T*> {};` used as `S<int*>`.
+     Partial,
+-    /// Declared where the program spells it out. That is an explicit
+-    /// specialization, `template <> struct S<int> {};`, with members of its
+-    /// own. It may also be an explicit instantiation,
+-    /// `template struct S<int>;`, which libclang does not tell apart from one.
++    /// An explicit specialization, `template <> struct S<int> {};`, with
++    /// members of its own. It may also be an explicit instantiation where a
++    /// macro writes it in a way its tokens do not show.
+     Explicit,
+ }
+ 
+diff --git a/ir/comp.rs b/ir/comp.rs
+index 590a670..8c00e68 100644
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -2629,7 +2629,9 @@ fn instantiation_kind(ty: &clang::Type) -> Option<InstantiationKind> {
+         // one it instantiates at its template. The whole location, macro
+         // expansion included, as for `can_be_complete` in `ir/template.rs`.
+         CXCursor_ClassTemplate => Some(
+-            if declaration.location().same_as(&template.location()) {
++            if declaration.location().same_as(&template.location()) ||
++                is_explicit_instantiation(&declaration)
++            {
+                 InstantiationKind::Implicit
+             } else {
+                 InstantiationKind::Explicit
+@@ -2639,6 +2641,33 @@ fn instantiation_kind(ty: &clang::Type) -> Option<InstantiationKind> {
+     }
+ }
+ 
++/// Whether `declaration`, a class template specialization the program spells
++/// out, is an explicit instantiation, `template struct S<int>;` with or
++/// without `extern`, and not an explicit specialization.
++///
++/// libclang has no query for it, so the declaration is read. An explicit
++/// instantiation has no body, so it ends with its arguments. One a macro
++/// writes ends with the macro's use, so there it is told by the class key
++/// following `template`. One the tokens do not show to be an instantiation is
++/// taken for a specialization, about which less is claimed.
++fn is_explicit_instantiation(declaration: &clang::Cursor) -> bool {
++    let tokens: Vec<_> = declaration
++        .tokens()
++        .iter()
++        .filter(|token| token.kind != clang_sys::CXToken_Comment)
++        .collect();
++    let tokens: Vec<&[u8]> =
++        tokens.iter().map(clang::ClangToken::spelling).collect();
++    match tokens.last() {
++        Some(&(b">" | b">>")) => true,
++        None | Some(&b"}") => false,
++        Some(_) => matches!(
++            tokens.strip_prefix(&[&b"extern"[..]]).unwrap_or(&tokens),
++            [b"template", b"struct" | b"class" | b"union", ..]
++        ),
++    }
++}
++
+ impl Base {
+     /// Whether this base class is inheriting virtually.
+     pub(crate) fn is_virtual(&self) -> bool {

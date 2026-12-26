@@ -73051,7 +73051,7 @@ fn test_instantiation_base_specializations_are_refused() {
         Some(make_checks_without_building(vec![
             make_string_finder(vec![
                 "are not bound, although an `instantiable!` directive names that \
-                 instantiation: it is an explicit specialization or instantiation"
+                 instantiation: it is an explicit specialization, which declares members of its own"
                     .to_string(),
                 "it is instantiated from a partial specialization".to_string(),
             ]),
