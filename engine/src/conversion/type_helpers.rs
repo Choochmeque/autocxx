@@ -126,6 +126,13 @@ pub fn unwrap_reference(ty: &TypePath, search_for_rvalue: bool) -> Option<&syn::
     }
 }
 
+/// If `ty` is a specialization bindgen marked with how C++ spells its
+/// arguments (57-specialization-newtype-marker.patch), the specialization as
+/// bindgen writes it without that.
+pub fn unwrap_specialization(ty: &TypePath) -> Option<&syn::Type> {
+    unwrap_bindgen_marker(ty, "__bindgen_marker_Specialization")
+}
+
 pub fn unwrap_has_opaque(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_Opaque")
 }

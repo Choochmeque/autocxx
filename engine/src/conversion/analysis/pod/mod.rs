@@ -35,6 +35,7 @@ use crate::{
     known_types::known_types,
     parse_callbacks::{BaseClass, DataMember, SpecializationSpelling},
     types::{InvalidIdentError, Namespace, QualifiedName},
+    vendored_bindgen::callbacks::InstantiationKind,
     ParseCallbackResults,
 };
 
@@ -43,7 +44,7 @@ use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::name_index::{NameIndex, Phase};
 use crate::conversion::parse::cpp_name_parts;
 
-#[derive(std::fmt::Debug)]
+#[derive(std::fmt::Debug, Clone)]
 
 pub struct FieldInfo {
     /// The field's name, as bindgen spelled it. Absent for the members of an
@@ -81,6 +82,10 @@ pub struct FieldInfo {
     /// specialization of, as bindgen reported it. Where `holds_blob`, the one
     /// thing which says what the blob stands for.
     pub(crate) instantiated_template: Option<String>,
+    /// Where the definition of that specialization comes from, as bindgen
+    /// reported it. Only one instantiated from the primary template has the
+    /// members bindgen reports for the template.
+    pub(crate) instantiation: Option<InstantiationKind>,
     /// Whether C++ gave the field a default member initializer, `int x = 5;`.
     /// One stands in for whatever an implicitly declared default constructor
     /// would otherwise have had to do with the field.
@@ -572,6 +577,7 @@ fn get_struct_field_types(
                         holds_std_array: holds_std_array(&f.ty) || r.is_std_array,
                         holds_blob: is_opaque_blob(&f.ty),
                         instantiated_template: None,
+                        instantiation: None,
                         has_default_initializer: false,
                         bindgen_opaque_data: f
                             .ident
@@ -592,6 +598,7 @@ fn get_struct_field_types(
                         holds_std_array: holds_std_array(&f.ty),
                         holds_blob: is_opaque_blob(&f.ty) || reports_blob(&e),
                         instantiated_template: None,
+                        instantiation: None,
                         has_default_initializer: false,
                         bindgen_opaque_data: false,
                         bindgen_synthetic: is_bindgen_synthetic(f, data_members),
@@ -650,6 +657,7 @@ fn add_reported_field_facts(field_info: &mut [FieldInfo], data_members: &[DataMe
         field
             .instantiated_template
             .clone_from(&reported.instantiated_template);
+        field.instantiation = reported.instantiation;
     }
 }
 
@@ -757,6 +765,27 @@ fn is_bitfield_unit_name(name: &str) -> bool {
     })
 }
 
+/// The fields bindgen gave those bases of `item` which it wrote with template
+/// arguments, `root::B<T>`, by name and type in declaration order: the bases
+/// [`get_bases`] counts as unnamed for that reason.
+pub(crate) fn generic_base_fields<'i>(
+    item: &'i ItemStruct,
+    data_members: &[DataMember],
+) -> Vec<(&'i syn::Ident, &'i TypePath)> {
+    item.fields
+        .iter()
+        .filter_map(|field| match (&field.ty, field.ident.as_ref()) {
+            (Type::Path(typ), Some(ident))
+                if is_base_field(&ident.to_string(), data_members)
+                    && has_generic_arguments(typ) =>
+            {
+                Some((ident, typ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether bindgen's field `name` stands for a base class: named as bindgen
 /// names a base's (see [`is_base_field_name`]) and not reported as a data
 /// member, which a member C++ named the same way is.
@@ -794,7 +823,7 @@ fn has_generic_arguments(typ: &TypePath) -> bool {
 /// How C++ spells the instantiation `typ` which bindgen wrote for a base, if
 /// it and each of its arguments is a builtin, a class path or the spelled
 /// argument of a completed instantiation; `None` for anything else.
-fn instantiation_spelling(typ: &TypePath) -> Option<String> {
+pub(crate) fn instantiation_spelling(typ: &TypePath) -> Option<String> {
     if typ.qself.is_some() {
         return None;
     }
@@ -951,6 +980,7 @@ mod tests {
             is_bitfield: false,
             has_default_member_initializer: false,
             instantiated_template: None,
+            instantiation: None,
             offset_bits: None,
         };
         let results = UnindexedParseCallbackResults::default().index(false);
@@ -998,6 +1028,7 @@ mod tests {
             is_bitfield: false,
             has_default_member_initializer: false,
             instantiated_template: None,
+            instantiation: None,
             offset_bits: None,
         };
         assert!(!is_bindgen_synthetic(fields[0], &[member]));
@@ -1025,6 +1056,7 @@ mod tests {
             is_bitfield: false,
             has_default_member_initializer: false,
             instantiated_template: None,
+            instantiation: None,
             offset_bits: None,
         };
         let members: Vec<String> = item

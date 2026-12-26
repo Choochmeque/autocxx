@@ -652,6 +652,11 @@ pub enum ConvertErrorFromCpp {
     Deleted,
     #[error("This special member function was declared =default, but the C++ rules define it as deleted - a member or base has no accessible version of it, or the class has a const or reference member with no initializer. See https://github.com/google/autocxx/issues/815.")]
     DefaultedButDeleted,
+    #[error("This special member function was declared =default, but autocxx cannot tell whether it compiles: it uses the {member} of its {dependency}, which comes from a template, and C++ compiles the definition only when something uses it. Write it out in the C++ source instead, or make one through a C++ factory function.")]
+    DefaultedMayNotCompile {
+        dependency: String,
+        member: &'static str,
+    },
     #[error("This special member function was declared =default, but autocxx cannot tell whether C++ defines it or deletes it, because it does not understand {0}. Write it out in the C++ source instead, or make one through a C++ factory function.")]
     DefaultedBesideInstantiationBase(String),
     #[error("This special member function was declared =default, and the class holds {0} both as a virtual base and as a base subobject of its own. The MSVC compiler rejects the definition it writes for it: it converts the source to {0}, which is ambiguous (error C2594). Clang and GCC accept it, so this applies only where the target is MSVC. Write it out in the C++ source instead.")]

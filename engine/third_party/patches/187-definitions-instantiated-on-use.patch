@@ -1,0 +1,414 @@
+Subject: Report class templates whose use instantiates unchecked definitions
+
+An implicit instantiation declares the members its class template does, but
+C++ instantiates a definition only when it is used ([temp.inst]/3, /11). One
+may then fail to compile for the arguments, which no trait and no overload
+resolution tells beforehand:
+
+    template <class T> struct A { T t; ~A() { t.close(); } };
+    template <class T> struct B { T t; virtual void f() { t.run(); } };
+    template <class T> struct C { T t = 5; };
+
+`A<int>` is destructible as far as the declaration goes and destroying one is
+an error. To construct a `B<int>` names its virtual table, which instantiates
+`f`. The default constructor of `C<std::string>` is not deleted, and calling
+it is an error.
+
+Add `ParseCallbacks::denote_class_template_use_unchecked`, called for a class
+template with each use of its instantiations which may instantiate such a
+definition. `UncheckedUse::AnyObject` stands for a destructor the template
+provides, a virtual member function which is not pure and a computed `noexcept`
+of a defaulted constructor or destructor.
+`UncheckedUse::DefaultMemberInitializer` stands for a default member initializer
+which depends on a template parameter. Clang has checked any other for every
+argument. A `{}` initializer is not counted, as a consumer which knows the
+member's type can tell what it does.
+
+A member function which overrides one of a dependent base is virtual without
+saying so, and libclang cannot tell. One named as a virtual member of that
+base's class template is taken for one.
+
+The generated code is unchanged.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index abe6fbe..c727876 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -585,6 +585,23 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that `unchecked` use of an implicit instantiation of the class
++    /// template `template` may instantiate a definition which does not
++    /// compile for its arguments, although the instantiation declares what is
++    /// used. C++ instantiates a definition only when it is used
++    /// ([temp.inst]/3, /11). The bodies of the constructors a template
++    /// provides are told by [`TemplateMemberFunctionInfo::explicitness`]
++    /// instead.
++    ///
++    /// Called where [`Self::denote_class_template_specialized`] is, at most
++    /// once for each use.
++    fn denote_class_template_use_unchecked(
++        &self,
++        _template: DiscoveredItemId,
++        _unchecked: UncheckedUse,
++    ) {
++    }
++
+     /// Report one member function of a class template, which bindgen
+     /// generates nothing at all for.
+     ///
+@@ -2944,3 +2961,19 @@ pub struct LinkageFacts {
+     /// call it.
+     pub inline_without_definition: bool,
+ }
++
++/// A use of a class template's instantiations which may instantiate a
++/// definition nothing has checked for their arguments: see
++/// [`ParseCallbacks::denote_class_template_use_unchecked`].
++#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
++pub enum UncheckedUse {
++    /// To create, copy or destroy an object in any way, which may need the
++    /// body of a destructor the template provides, that of a virtual member
++    /// function, which the virtual table names, or a computed `noexcept` of a
++    /// defaulted constructor or destructor.
++    AnyObject,
++    /// To create one by a constructor which leaves a member to its default
++    /// member initializer, where that depends on a template parameter. `{}`
++    /// is not counted, and neither is `nullptr` for a pointer.
++    DefaultMemberInitializer,
++}
+diff --git a/clang.rs b/clang.rs
+index 3e567ba..8f78a0a 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -5,9 +5,10 @@
+ #![deny(clippy::missing_docs_in_private_items)]
+ 
+ use crate::callbacks::{
+-    AttributeFacts, AttributeTarget, Availability, CppAttribute,
++    AttributeFacts, AttributeTarget, Availability, CppAttribute, UncheckedUse,
+ };
+ use crate::ir::context::BindgenContext;
++use crate::HashSet;
+ use clang_sys::*;
+ use std::cmp;
+ 
+@@ -218,6 +219,162 @@ impl Cursor {
+             .any(|word| word == "requires")
+     }
+ 
++    /// Which uses of an instantiation of the class template this cursor
++    /// defines may instantiate a definition which does not compile for its
++    /// arguments. The bodies of the constructors the template provides are
++    /// left to the caller.
++    pub(crate) fn unchecked_uses(&self) -> Vec<UncheckedUse> {
++        let members = self.collect_children();
++        let any_object = members.iter().any(|member| match member.kind() {
++            CXCursor_Destructor => {
++                if member.is_defaulted_function() {
++                    member.has_computed_noexcept()
++                } else {
++                    member.access_specifier() != CX_CXXPrivate &&
++                        !member.terse_pretty_printed().contains("= delete")
++                }
++            }
++            CXCursor_Constructor => {
++                member.is_defaulted_function() && member.has_computed_noexcept()
++            }
++            CXCursor_CXXMethod | CXCursor_ConversionFunction => {
++                if member.method_is_virtual() {
++                    !member.method_is_pure_virtual()
++                } else {
++                    !member.method_is_static() &&
++                        self.may_inherit_virtual(
++                            &member.spelling(),
++                            &mut HashSet::default(),
++                        )
++                }
++            }
++            _ => false,
++        });
++        any_object
++            .then_some(UncheckedUse::AnyObject)
++            .into_iter()
++            .chain(
++                self.has_unchecked_initializer()
++                    .then_some(UncheckedUse::DefaultMemberInitializer),
++            )
++            .collect()
++    }
++
++    /// Whether a base of this class which names a template parameter may
++    /// declare a virtual member function `name`, which a member of that name
++    /// here then overrides. clang says so of any other base. `asked` holds
++    /// the class templates already asked, as one may derive from another
++    /// instantiation of itself.
++    fn may_inherit_virtual(
++        &self,
++        name: &str,
++        asked: &mut HashSet<Cursor>,
++    ) -> bool {
++        if !asked.insert(*self) {
++            return false;
++        }
++        self.collect_children()
++            .iter()
++            .filter(|base| {
++                base.kind() == CXCursor_CXXBaseSpecifier &&
++                    base.cur_type()
++                        .canonical_type()
++                        .spelling()
++                        .contains("-parameter-")
++            })
++            .any(|base| {
++                let template = base
++                    .collect_children()
++                    .iter()
++                    .rfind(|child| child.kind() == CXCursor_TemplateRef)
++                    .and_then(Cursor::referenced)
++                    .and_then(|template| template.definition());
++                // The parameter itself, or a member of what it names.
++                let Some(template) = template else {
++                    return true;
++                };
++                template.collect_children().iter().any(|member| {
++                    matches!(
++                        member.kind(),
++                        CXCursor_CXXMethod | CXCursor_ConversionFunction
++                    ) && member.spelling() == name &&
++                        member.method_is_virtual()
++                }) || template.may_inherit_virtual(name, asked)
++            })
++    }
++
++    /// Whether this function's `noexcept` has an operand which names
++    /// anything, so that it may not compile for some template arguments.
++    fn has_computed_noexcept(&self) -> bool {
++        self.terse_pretty_printed()
++            .split_once("noexcept(")
++            .is_some_and(|(_, operand)| {
++                let end = operand
++                    .rfind(" = default")
++                    .unwrap_or(operand.len());
++                names_something(&operand[..end])
++            })
++    }
++
++    /// Whether a default member initializer of a member of this class
++    /// template, or of an unnamed class in it, depends on a template
++    /// parameter: clang has checked any other for every argument. `{}` is left
++    /// to the caller, which knows the member's type.
++    fn has_unchecked_initializer(&self) -> bool {
++        self.collect_children().iter().any(|member| match member.kind() {
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl => {
++                member.is_anonymous() && member.has_unchecked_initializer()
++            }
++            CXCursor_FieldDecl => {
++                // clang prints the initializer from the AST, so a macro hides
++                // none.
++                let printed = member.pretty_printed();
++                let value = match printed.split_once(" = ") {
++                    Some((_, value)) => value,
++                    None => match printed.find('{') {
++                        Some(start) => &printed[start..],
++                        None => return false,
++                    },
++                };
++                let ty = member.cur_type().canonical_type();
++                if value == "{}" && !printed.contains(" = ") ||
++                    value == "nullptr" && ty.kind() == CXType_Pointer
++                {
++                    return false;
++                }
++                ty.spelling().contains("-parameter-") ||
++                    member.depends_on_template_parameter()
++            }
++            _ => false,
++        })
++    }
++
++    /// Whether anything below this cursor is a template parameter, a member
++    /// of a class template, or of a type which depends on one.
++    fn depends_on_template_parameter(&self) -> bool {
++        self.collect_children().iter().any(|child| {
++            child.cur_type().kind() == CXType_Dependent ||
++                child
++                    .cur_type()
++                    .canonical_type()
++                    .spelling()
++                    .contains("-parameter-") ||
++                child.referenced().is_some_and(|referenced| {
++                    matches!(
++                        referenced.kind(),
++                        CXCursor_TemplateTypeParameter |
++                            CXCursor_NonTypeTemplateParameter |
++                            CXCursor_TemplateTemplateParameter
++                    ) || matches!(
++                        referenced.semantic_parent().kind(),
++                        CXCursor_ClassTemplate |
++                            CXCursor_ClassTemplatePartialSpecialization
++                    )
++                }) ||
++                child.depends_on_template_parameter()
++        })
++    }
++
+     /// Get this cursor's referent's display name.
+     ///
+     /// This is not necessarily a valid identifier. It includes extra
+@@ -4123,3 +4280,38 @@ impl TargetInfo {
+         }
+     }
+ }
++
++/// Whether the C++ expression `written`, as clang prints it, names anything
++/// but a literal.
++fn names_something(written: &str) -> bool {
++    let mut quote = None;
++    let mut escaped = false;
++    let unquoted: String = written
++        .chars()
++        .map(|c| match quote {
++            Some(_) if escaped => {
++                escaped = false;
++                ' '
++            }
++            Some(_) if c == '\\' => {
++                escaped = true;
++                ' '
++            }
++            Some(open) => {
++                if c == open {
++                    quote = None;
++                }
++                ' '
++            }
++            None if c == '"' || c == '\'' => {
++                quote = Some(c);
++                ' '
++            }
++            None => c,
++        })
++        .collect();
++    unquoted
++        .split(|c: char| !c.is_alphanumeric() && c != '_')
++        .filter(|word| word.starts_with(|c: char| c.is_alphabetic() || c == '_'))
++        .any(|word| !matches!(word, "true" | "false" | "nullptr"))
++}
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 5ac645a..3f4edb2 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -10582,6 +10582,11 @@ pub(crate) mod utils {
+         let parent = DiscoveredItemId::new(item.id().as_usize());
+         let (specialized, varying) =
+             ctx.class_template_specializations(item.id());
++        for unchecked in ctx.unchecked_uses_of_class_template(item.id()) {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_class_template_use_unchecked(parent, unchecked);
++            });
++        }
+         if specialized {
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_class_template_specialized(parent);
+diff --git a/ir/context.rs b/ir/context.rs
+index 00203dd..e566e62 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -34,7 +34,7 @@ use crate::callbacks::{
+     CppAttribute,
+     ComparisonOperatorInfo, DeclaredName, DeclaredNameKind, DiscoveredItemId,
+     FoundThroughNamespaceScopeUsingInfo, OverloadedOperator,
+-    OverloadedOperatorFunction,
++    OverloadedOperatorFunction, UncheckedUse,
+ };
+ use crate::clang::{self, ABIKind, Cursor};
+ use crate::codegen::utils::fixed_width_integer;
+@@ -47,7 +47,7 @@ use proc_macro2::{Ident, Span, TokenStream};
+ use quote::ToTokens;
+ use std::borrow::Cow;
+ use std::cell::{Cell, OnceCell, RefCell};
+-use std::collections::{BTreeSet, HashMap as StdHashMap};
++use std::collections::{BTreeMap, BTreeSet, HashMap as StdHashMap};
+ use std::mem;
+ use std::path::Path;
+ 
+@@ -560,6 +560,10 @@ pub(crate) struct BindgenContext {
+     /// differ in which special members they have.
+     varying_class_templates: HashSet<String>,
+ 
++    /// The USRs of the class templates a use of whose instantiations may
++    /// instantiate a definition which does not compile, by that use.
++    unchecked_class_templates: BTreeMap<UncheckedUse, HashSet<String>>,
++
+     /// The USRs of the comparison operators declared as friends in the class
+     /// their first operand is.
+     operand_class_friend_comparisons: HashSet<String>,
+@@ -855,6 +859,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             namespace_scope_comparisons: Default::default(),
+             specialized_class_templates: Default::default(),
+             varying_class_templates: Default::default(),
++            unchecked_class_templates: Default::default(),
+             operand_class_friend_comparisons: Default::default(),
+             comparison_class_bases: Default::default(),
+             overloaded_operator_declarations: Default::default(),
+@@ -4482,6 +4487,14 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                 .filter(|t| t.kind() == CXCursor_ClassTemplate)
+                 .and_then(|t| t.canonical().usr())
+         };
++        if cursor.kind() == CXCursor_ClassTemplate {
++            for unchecked in cursor.unchecked_uses() {
++                self.unchecked_class_templates
++                    .entry(unchecked)
++                    .or_default()
++                    .extend(cursor.canonical().usr());
++            }
++        }
+         match cursor.kind() {
+             CXCursor_ClassTemplatePartialSpecialization |
+             CXCursor_StructDecl |
+@@ -4509,19 +4522,34 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+     /// whether its implicit instantiations may differ in their special
+     /// members: see [`Self::note_class_template_specialization`].
+     pub(crate) fn class_template_specializations(&self, id: ItemId) -> (bool, bool) {
+-        let names_it = |usrs: &HashSet<String>| {
+-            usrs.iter().any(|usr| {
+-                self.types
+-                    .get(&TypeKey::Usr(usr.clone()))
+-                    .is_some_and(|ty| ItemId::from(*ty) == id)
+-            })
+-        };
+         (
+-            names_it(&self.specialized_class_templates),
+-            names_it(&self.varying_class_templates),
++            self.is_one_of(id, &self.specialized_class_templates),
++            self.is_one_of(id, &self.varying_class_templates),
+         )
+     }
+ 
++    /// Which uses of an instantiation of the class template `id` may
++    /// instantiate a definition which does not compile for its arguments.
++    pub(crate) fn unchecked_uses_of_class_template(
++        &self,
++        id: ItemId,
++    ) -> Vec<UncheckedUse> {
++        self.unchecked_class_templates
++            .iter()
++            .filter(|(_, usrs)| self.is_one_of(id, usrs))
++            .map(|(unchecked, _)| *unchecked)
++            .collect()
++    }
++
++    /// Whether `id` is the type one of `usrs` names.
++    fn is_one_of(&self, id: ItemId, usrs: &HashSet<String>) -> bool {
++        usrs.iter().any(|usr| {
++            self.types
++                .get(&TypeKey::Usr(usr.clone()))
++                .is_some_and(|ty| ItemId::from(*ty) == id)
++        })
++    }
++
+     /// Record the overloaded operator `cursor` declares, a member or a
+     /// non-member one of whose first two parameters is a class or an
+     /// enumeration, for

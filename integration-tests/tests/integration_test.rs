@@ -66846,12 +66846,15 @@ fn test_absent_constructors_explain_themselves() {
 
 /// The case google/autocxx#1034 was reported for: autocxx doesn't understand
 /// one of the class's members, so it declines to work out any of the class's
-/// constructors, and until now said nothing about it outside the logs.
+/// constructors, and until now said nothing about it outside the logs. The member
+/// here is an explicit specialization, which declares members of its own and
+/// not the ones its class template does.
 #[test]
 fn test_absent_constructors_name_the_members_we_dont_understand() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct Tmpl { T t; };
+        template <> struct Tmpl<uint32_t> { uint32_t t; };
         struct HasTemplatedMember { Tmpl<uint32_t> t; };
     "};
     run_test_ex(
@@ -72492,12 +72495,15 @@ fn test_instantiation_base_beside_its_generated_template() {
     run_test("", hdr, rs, &["di_St", "di_B2", "di_make_b2"], &[]);
 }
 
-/// The notes on such a class name the instantiation, not the template.
+/// The notes on such a class name the instantiation, not the template. The
+/// base is an explicit specialization, whose members bindgen does not report,
+/// so autocxx cannot run C++'s rules for it.
 #[test]
 fn test_instantiation_base_notes_name_the_instantiation() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct di_St2 { T t; };
+        template <> struct di_St2<int> { int t; };
         class di_B2n : public di_St2<int> { public: uint32_t di_bar() const { return 2; } };
     "};
     run_test_ex(

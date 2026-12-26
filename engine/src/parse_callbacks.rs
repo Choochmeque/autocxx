@@ -32,14 +32,16 @@ use crate::vendored_bindgen::callbacks::{
     ExceptionSpecifications, Explicitness, FoundThroughNamespaceScopeUsingInfo, InstantiationKind,
     MemberFunctionTemplateInfo, MemberOperator, MemberOverloadSetMemberInfo, MethodKind,
     NamespaceScopeOverloadSetMemberInfo, NamespaceScopeUsingInfo, OverloadSetMemberKind,
-    OverloadedOperator, OverloadedOperatorFunction, OverriddenTemplateMember, RefQualifier,
-    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    StaticDataMemberInfo, TemplateMemberFunctionInfo, TemplateStaticDataMemberInfo, TypeLayout,
-    UngeneratedOverloadedOperator, UsingDeclarationInfo, Visibility,
+    OverloadedOperator, OverloadedOperatorFunction, OverriddenTemplateMember, OwnObjectReference,
+    RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
+    StandardFunctorSpecializationInfo, StaticDataMemberInfo, TemplateMemberFunctionInfo,
+    TemplateStaticDataMemberInfo, TypeLayout, UngeneratedOverloadedOperator, UsingDeclarationInfo,
+    Visibility,
 };
 use crate::vendored_bindgen::callbacks::{CppLinkage, CppTypeFacts, LinkageFacts};
 use crate::vendored_bindgen::callbacks::{
     ItemInfo, ItemKind, NamespaceTemplateKind, ParseCallbacks, SourceLocation, Token, TokenKind,
+    UncheckedUse,
 };
 use crate::{
     conversion::{CppEffectiveName, CppName, CppType, Style},
@@ -391,6 +393,9 @@ pub struct DataMember {
     /// The qualified name of the class template the member's type is a
     /// specialization of, through aliases, cv-qualifiers and arrays.
     pub(crate) instantiated_template: Option<String>,
+    /// Where the definition of that specialization comes from; `None` where
+    /// `instantiated_template` is.
+    pub(crate) instantiation: Option<InstantiationKind>,
     /// Where clang placed the member, in bits from the start of the class;
     /// for a bitfield, its own first bit. `None` where clang gave no offset.
     pub(crate) offset_bits: Option<usize>,
@@ -607,6 +612,14 @@ pub struct MemberFunctionTemplate {
     /// supply them. A parameter pack counts as the one parameter C++ declared
     /// it as.
     pub(crate) template_parameters: usize,
+    pub(crate) is_deleted: bool,
+    /// Whether a call may pass no arguments and name no template ones.
+    pub(crate) callable_without_arguments: bool,
+    /// How a constructor template may bind an object of its own class.
+    pub(crate) takes_own_object: Option<OwnObjectReference>,
+    /// Whether something, such as a `std::enable_if_t`, may still take the
+    /// template out of overload resolution for either of those calls.
+    pub(crate) may_be_constrained: bool,
 }
 
 /// One conversion function of a class, as bindgen reported it.
@@ -769,6 +782,10 @@ pub struct BaseClasses {
     pub(crate) instantiations: Vec<InstantiationBase>,
     /// Whether any unnamed base is not among `instantiations`.
     pub(crate) any_unnamed_other: bool,
+    /// The bases named with template arguments which name a template
+    /// parameter, by the field bindgen gave each, with clang's spelling of
+    /// them (183-dependent-base-spelling.patch).
+    pub(crate) dependent: HashMap<String, String>,
     /// How many direct bases there are, named or not.
     pub(crate) count: usize,
 }
@@ -952,6 +969,9 @@ struct ReportedBase {
     is_virtual: bool,
     is_public: bool,
     instantiation: Option<ReportedInstantiation>,
+    /// The field bindgen gave the base and clang's spelling of it, where its
+    /// template arguments name a template parameter.
+    dependent: Option<(String, String)>,
 }
 
 /// A base class as the hoist of anonymous namespaces sees it.
@@ -1092,6 +1112,11 @@ pub struct UnindexedParseCallbackResults {
     enumerators_through_using: HashMap<DiscoveredItemId, Vec<ReportedEnumerators>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     template_friend_operators: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
+    /// The class templates with a partial or explicit specialization, or an
+    /// explicit instantiation (182-specialized-class-templates.patch).
+    specialized_templates: HashSet<DiscoveredItemId>,
+    varying_templates: HashSet<DiscoveredItemId>,
+    unchecked_templates: HashMap<DiscoveredItemId, Vec<UncheckedUse>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
     /// What may stop the address of each member function a class declares
     /// being taken, by name.
@@ -1320,6 +1345,7 @@ impl UnindexedParseCallbackResults {
                     ..BaseClasses::default()
                 };
                 for base in reported {
+                    bases.dependent.extend(base.dependent.clone());
                     if let Some(name) = self.qualified_name(base.base) {
                         bases.named.push(BaseClass {
                             name,
@@ -1399,6 +1425,22 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
             .collect();
 
+        let specialized_templates = self
+            .specialized_templates
+            .iter()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+        let varying_templates = self
+            .varying_templates
+            .iter()
+            .filter_map(|id| self.qualified_name(*id))
+            .collect();
+
+        let unchecked_templates = self
+            .unchecked_templates
+            .iter()
+            .filter_map(|(id, uses)| Some((self.qualified_name(*id)?, uses.clone())))
+            .collect();
         let template_friend_operators = self
             .template_friend_operators
             .iter()
@@ -1541,6 +1583,9 @@ impl UnindexedParseCallbackResults {
             usings,
             template_member_functions,
             template_friend_operators,
+            specialized_templates,
+            varying_templates,
+            unchecked_templates,
             member_function_templates,
             member_attributes,
             conversion_functions,
@@ -1890,6 +1935,11 @@ pub struct ParseCallbackResults {
     /// Every `using` bindgen reported.
     usings: UsingIndex,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
+    /// The class templates a specialization's definition may not be the
+    /// primary template's for.
+    specialized_templates: HashSet<QualifiedName>,
+    varying_templates: HashSet<QualifiedName>,
+    unchecked_templates: HashMap<QualifiedName, Vec<UncheckedUse>>,
     /// The overloaded operators each class template declares friends, which
     /// are no members and so are kept apart from them.
     template_friend_operators: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -2747,6 +2797,31 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// Whether the program declares a partial or explicit specialization, or
+    /// an explicit instantiation, of the class template `name`: where it does,
+    /// a specialization known only by its arguments may have members of its
+    /// own rather than `name`'s.
+    pub(crate) fn is_specialized_template(&self, name: &QualifiedName) -> bool {
+        self.specialized_templates.contains(name)
+    }
+
+    /// Whether the implicit instantiations of the class template `name` may
+    /// differ in their special members, so that what `name` declares is no
+    /// guide to one's: a member is specialized alone or has a `requires`
+    /// clause.
+    pub(crate) fn special_members_vary(&self, name: &QualifiedName) -> bool {
+        self.varying_templates.contains(name)
+    }
+
+    /// Whether `unchecked` use of an implicit instantiation of the class
+    /// template `name` may instantiate a definition which does not compile
+    /// for its arguments, such as the body of a destructor `name` provides.
+    pub(crate) fn may_not_compile(&self, name: &QualifiedName, unchecked: UncheckedUse) -> bool {
+        self.unchecked_templates
+            .get(name)
+            .is_some_and(|uses| uses.contains(&unchecked))
+    }
+
     /// The overloaded operators bindgen reported a class template declares
     /// friends, in declaration order, each with the signature a static member
     /// of that template would be reported with.
@@ -3548,7 +3623,35 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                         template: instantiation.template,
                         kind: instantiation.kind,
                     }),
+                dependent: base
+                    .field_name
+                    .zip(base.dependent_spelling)
+                    .map(|(field, spelling)| (field.to_owned(), spelling.to_owned())),
             });
+    }
+
+    fn denote_class_template_specialized(&self, template: DiscoveredItemId) {
+        self.results
+            .borrow_mut()
+            .specialized_templates
+            .insert(template);
+    }
+
+    fn denote_class_template_special_members_vary(&self, template: DiscoveredItemId) {
+        self.results.borrow_mut().varying_templates.insert(template);
+    }
+
+    fn denote_class_template_use_unchecked(
+        &self,
+        template: DiscoveredItemId,
+        unchecked: UncheckedUse,
+    ) {
+        self.results
+            .borrow_mut()
+            .unchecked_templates
+            .entry(template)
+            .or_default()
+            .push(unchecked);
     }
 
     fn denote_template_member_function(
@@ -3628,6 +3731,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 // them.
                 visibility: member.visibility,
                 template_parameters: member.template_parameters,
+                is_deleted: member.is_deleted,
+                callable_without_arguments: member.callable_without_arguments,
+                takes_own_object: member.takes_own_object,
+                may_be_constrained: member.may_be_constrained,
             });
     }
 
@@ -3762,6 +3869,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     .has_default_member_initializer
                     .unwrap_or(false),
                 instantiated_template: member.instantiated_template.map(str::to_string),
+                instantiation: member.instantiation,
                 offset_bits: member.offset,
             });
         if let Some((name, attributes)) = member.name.zip(member.attributes) {
