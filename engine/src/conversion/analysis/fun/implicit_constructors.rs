@@ -1372,8 +1372,18 @@ pub(super) fn find_constructors_present(
                     // here, and this arm follows the `None` one above. Deciding
                     // it properly needs the same thing the surrounding
                     // conservatism needs: understanding these field types in the
-                    // first place. Remaining google/autocxx#815 scope.
+                    // first place. Remaining google/autocxx#815 scope. A
+                    // known base or member whose destructor stands in the
+                    // way still answers it.
                     destructor: match find_explicit(ExplicitKind::Destructor) {
+                        None | Some(ExplicitFound::Defaulted(_))
+                            if !subobjects_allow_destruction(
+                                &bases_items_found,
+                                &fields_items_found,
+                            ) =>
+                        {
+                            SpecialMemberFound::NotPresent
+                        }
                         None => SpecialMemberFound::Implicit,
                         // If there are multiple destructors, assume that one of them will be
                         // selected by overload resolution.
@@ -1558,13 +1568,7 @@ pub(super) fn find_constructors_present(
                 let destructor = {
                     let explicit = find_explicit(ExplicitKind::Destructor);
                     if explicit.is_none() || is_defaulted(explicit) {
-                        let bases_allow = bases_items_found
-                            .iter()
-                            .all(|(_, items_found)| items_found.destructor.callable_subclass());
-                        let members_allow = fields_items_found
-                            .iter()
-                            .all(|(_, items_found)| items_found.destructor.callable_any());
-                        if bases_allow && members_allow {
+                        if subobjects_allow_destruction(&bases_items_found, &fields_items_found) {
                             found_as_declared(explicit)
                         } else {
                             SpecialMemberFound::NotPresent
@@ -2316,6 +2320,22 @@ pub(super) fn discard_deleted_defaulted_members(
             api
         })
         .collect()
+}
+
+/// Whether the bases and members given allow a class's implicit or
+/// `= default`ed destructor, which is deleted where a base's destructor is
+/// deleted or not accessible from a subclass, or a member's from anywhere
+/// ([class.dtor]/7).
+fn subobjects_allow_destruction(
+    bases: &[(String, ItemsFound)],
+    fields: &[(String, ItemsFound)],
+) -> bool {
+    bases
+        .iter()
+        .all(|(_, items_found)| items_found.destructor.callable_subclass())
+        && fields
+            .iter()
+            .all(|(_, items_found)| items_found.destructor.callable_any())
 }
 
 /// What [`find_explicit_items`] read out of the declarations bindgen gave us.

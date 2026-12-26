@@ -126,7 +126,11 @@ virtual method in the trait or of another member of the superclass.
 
 A virtual method declared `final` is left to C++, since C++ lets no subclass
 override it. A superclass declared `final`, or whose destructor is, refuses the
-`subclass!` directive.
+`subclass!` directive. So does one whose destructor no generated code can call:
+deleted, by its declaration or because a base's or member's destructor is,
+private, or declared inline or with hidden visibility and not defined in the
+headers. The C++ part of a Rust subclass is destroyed through its superclass's
+destructor.
 
 A subclass `MyObserver` of `Observer` brings the names `MyObserverCpp`,
 `MyObserverHolder` and `MyObserver_remove_ownership` into the root namespace,

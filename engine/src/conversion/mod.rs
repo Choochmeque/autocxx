@@ -1544,6 +1544,23 @@ fn confirm_subclass_directives_obeyed(
             superclass,
             analysis:
                 SubclassAnalysis {
+                    superclass_destructor_uncallable: true,
+                    ..
+                },
+        } = api
+        {
+            return Err(
+                ConvertErrorFromCpp::SubclassOfClassWithUncallableDestructor {
+                    subclass: name.0.name.get_final_item().to_string(),
+                    superclass: superclass.clone(),
+                },
+            );
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
                     superclass_abstract_through_unread_bases: bases,
                     ..
                 },

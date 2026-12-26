@@ -103017,6 +103017,79 @@ fn test_subclass_of_class_with_final_destructor_refused() {
     );
 }
 
+/// A Rust subclass's C++ peer is destroyed through the superclass's
+/// destructor ([class.dtor]/13), so a superclass whose virtual destructor is
+/// deleted, or inline with no definition in the headers, has no subclass
+/// autocxx can generate: the directive is refused, saying why.
+#[test]
+fn test_subclass_of_class_with_uncallable_destructor_refused() {
+    for destructor in ["virtual ~ud_D() = delete;", "virtual inline ~ud_D();"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &format!(
+                "struct ud_D {{\n    ud_D() {{}}\n    {destructor}\n    virtual int f() const {{ return 1; }}\n}};\n"
+            ),
+            quote! {},
+            quote! { subclass!("ud_D", R) },
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                pub struct R;
+                impl ffi::ud_D_methods for R {}
+            }),
+            &[
+                "The 'subclass' directive for 'R' cannot be obeyed",
+                "no generated code can call its destructor",
+            ],
+        );
+    }
+}
+
+/// The same where C++ defines the superclass's destructor as deleted, its
+/// base's or member's being deleted ([class.dtor]/7), or where it is private,
+/// which the peer's destructor cannot call ([class.dtor]/13). A base known to
+/// delete it does so whatever else of the class autocxx does not understand.
+#[test]
+fn test_subclass_of_class_with_implicitly_deleted_or_private_destructor_refused() {
+    let hdrs = [
+        (
+            "ud_BD",
+            "struct ud_B { virtual ~ud_B() = delete; virtual int f() const { return 1; } };\nstruct ud_BD : ud_B {};\n",
+        ),
+        (
+            "ud_MD",
+            "struct ud_M { ~ud_M() = delete; };\nstruct ud_MD { virtual int f() const { return 1; } ud_M m; };\n",
+        ),
+        (
+            "ud_PD",
+            "class ud_PD { virtual ~ud_PD() {} public: ud_PD() {} virtual int f() const { return 1; } };\n",
+        ),
+        (
+            "ud_DP",
+            "struct ud_B2 { ~ud_B2() = delete; };\nstruct ud_DP : ud_B2 { virtual int f() const { return 1; } int* p[2]; };\n",
+        ),
+    ];
+    for (superclass, hdr) in hdrs {
+        let methods = quote::format_ident!("{superclass}_methods");
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { subclass!(#superclass, R) },
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                pub struct R;
+                impl ffi::#methods for R {}
+            }),
+            &[
+                "The 'subclass' directive for 'R' cannot be obeyed",
+                "no generated code can call its destructor",
+            ],
+        );
+    }
+}
+
 /// Under `safety!(unsafe_references_wrapped)` an inherited virtual named by
 /// the directive is overridden too. autocxx accepts the policy only on
 /// nightly Rust.

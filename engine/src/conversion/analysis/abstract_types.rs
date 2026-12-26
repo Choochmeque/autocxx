@@ -601,9 +601,13 @@ pub fn mark_types_abstract(
                     pure_virtual_destructors.insert(self_ty_name.clone());
                 }
                 virtual_destructors.insert(self_ty_name.clone());
-                // A deleted one leaves the peer nothing to declare.
+                // One no generated code can call refuses the subclass, and
+                // leaves the peer nothing to declare.
                 if !fun.facts.calling_convention.is_default()
-                    && !matches!(fun.facts.is_deleted, Some(Explicitness::Deleted))
+                    && !matches!(
+                        fun.facts.explicitness_for_callers(),
+                        Some(Explicitness::Deleted)
+                    )
                 {
                     virtual_destructor_conventions
                         .insert(self_ty_name.clone(), fun.facts.calling_convention.clone());
