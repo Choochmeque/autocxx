@@ -350,14 +350,9 @@ pub(super) fn class_entries<'a>(
                 .iter()
                 .filter(|(written, _)| !written_edges.contains(&compact(written)))
                 .map(|(written, faithful)| SpecializationBase {
-                    description: format!(
-                        "base class `{}`",
-                        match written {
-                            Type::Path(path) => instantiation_spelling(path),
-                            _ => None,
-                        }
-                        .unwrap_or_else(|| written.to_token_stream().to_string())
-                    ),
+                    description: describe_specialized_base(Some(written), || {
+                        written.to_token_stream().to_string()
+                    }),
                     entry: faithful.then(|| ask(written, None)).flatten(),
                 }),
         );
@@ -462,16 +457,27 @@ fn unqualified(spelling: &str) -> String {
     out
 }
 
-/// How a base which is a specialization is described to the user.
+/// How a base which is a specialization is described to the user: as the
+/// header names it, where bindgen could write its type as `written`, and as
+/// `otherwise` says where it could not.
+fn describe_specialized_base(written: Option<&Type>, otherwise: impl FnOnce() -> String) -> String {
+    let spelling = match written {
+        Some(Type::Path(path)) => instantiation_spelling(path),
+        _ => None,
+    };
+    format!("base class `{}`", spelling.unwrap_or_else(otherwise))
+}
+
+/// [`describe_specialized_base`] for a base bindgen reports.
 fn describe_instantiation_base(base: &InstantiationBase) -> String {
-    format!(
-        "base class `{}`",
+    describe_specialized_base(rendered_base(base).as_ref(), || {
         base.spelling
             .as_ref()
             .map(SpecializationSpelling::as_str)
             .or(base.rendered.as_deref())
             .unwrap_or_default()
-    )
+            .to_owned()
+    })
 }
 
 /// The type of a base which is a specialization, as bindgen writes its field,
