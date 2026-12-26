@@ -28,13 +28,17 @@ assert_eq!(ffi::RATIO, 1.5);         // f64
 assert_eq!(ffi::VERSION, b"2.1\0");  // &[u8; 4], with its terminating NUL
 ```
 
-* An integer's type comes from its value: `u32` where it fits and is not
-  negative, `i32` where it is negative and a 64-bit integer where it needs the
-  width. A suffix such as `u` or `LL` is not looked at. A single literal above
-  the largest signed 64-bit integer, such as `0xffffffffffffffffULL`, is a
-  `u64`; an expression whose value is, such as `(1ULL << 63)`, arrives
-  wrapped to a negative `i64`. Bind a `constexpr` variable for such a value. A
-  character is a `u8`.
+* An integer expression has the value C++ gives it. Its literals have the types
+  their suffix, base and value give them, and an unsigned one wraps at its
+  width: `(~0U)` is 4294967295, `(1 << 31)` is negative and `(1ULL << 63)` is
+  2<sup>63</sup>. Below C++20, `cl.exe` agrees on every literal only with
+  `/permissive-`: without it `4294967295` is an `unsigned long`, so
+  `(4294967295 + 1)` is 0 in your C++ and 4294967296 in Rust.
+* The constant's type comes from that value: `u32` where it fits and is not
+  negative, `i32` where it is negative and fits, `u64` or `i64` where it needs
+  the width. So a suffix such as `u` or `LL` widens no constant on its own.
+* An integer divided by zero has no value and no constant, nor has `%` on a
+  floating-point number, as in `(5.5 % 2)`. A character is a `u8`.
 * A string is a byte array with a terminating NUL added, so it converts with
   [`CStr::from_bytes_with_nul`](https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul)
   unless it holds a NUL of its own. A wide string (`L"..."`, `u"..."`) arrives
