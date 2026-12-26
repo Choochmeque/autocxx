@@ -69106,6 +69106,270 @@ fn test_const_class_member_moves_through_const_rvalue_constructor_beside_deleted
     run_test("", hdr, rs, &["fx_S8", "fx_CRD", "fx_read_s8"], &[]);
 }
 
+/// A class declaring both `T(T&&)` and `T(const T&&)` moves through
+/// `T(T&&)`: overload resolution prefers the less cv-qualified reference for
+/// the non-const xvalue `MoveNew` moves from ([over.ics.rank]/3.2.6). A
+/// class holding one moves its member the same way, and a `const` member
+/// through `T(const T&&)`.
+#[test]
+fn test_class_declaring_both_move_constructors_moves_through_the_non_const_one() {
+    let hdr = indoc! {"
+    struct fx_TM {
+        fx_TM() : x(3) {}
+        fx_TM(fx_TM&& o) : x(o.x + 10) {}
+        fx_TM(const fx_TM&& o) : x(o.x + 20) {}
+        int x;
+    };
+    struct fx_TMH {
+        fx_TMH() {}
+        fx_TM m;
+    };
+    struct fx_TMC {
+        fx_TMC() {}
+        const fx_TM m;
+    };
+    inline int fx_read_tm(const fx_TM& t) { return t.x; }
+    inline int fx_read_tmh(const fx_TMH& h) { return h.m.x; }
+    inline int fx_read_tmc(const fx_TMC& c) { return c.m.x; }
+    "};
+    let rs = quote! {
+        let t = ffi::fx_TM::new().within_unique_ptr();
+        moveit! {
+            let moved_t = autocxx::moveit::new::mov(t);
+        }
+        assert_eq!(ffi::fx_read_tm(&moved_t), autocxx::c_int(13));
+        let h = ffi::fx_TMH::new().within_unique_ptr();
+        moveit! {
+            let moved_h = autocxx::moveit::new::mov(h);
+        }
+        assert_eq!(ffi::fx_read_tmh(&moved_h), autocxx::c_int(13));
+        let c = ffi::fx_TMC::new().within_unique_ptr();
+        moveit! {
+            let moved_c = autocxx::moveit::new::mov(c);
+        }
+        assert_eq!(ffi::fx_read_tmc(&moved_c), autocxx::c_int(23));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_TM",
+            "fx_TMH",
+            "fx_TMC",
+            "fx_read_tm",
+            "fx_read_tmh",
+            "fx_read_tmc",
+        ],
+        &[],
+    );
+}
+
+/// The same of copies: beside `T(const volatile T&)`, `T(const T&)` is what
+/// a `const` lvalue picks ([over.ics.rank]/3.2.6), so a class holding one
+/// copies its member through it.
+#[test]
+fn test_class_declaring_both_const_copy_constructors_copies_through_the_const_one() {
+    let hdr = indoc! {"
+    struct fx_TC {
+        fx_TC() : x(3) {}
+        fx_TC(const fx_TC& o) : x(o.x + 10) {}
+        fx_TC(const volatile fx_TC& o) : x(o.x + 20) {}
+        int x;
+    };
+    struct fx_TCH {
+        fx_TCH() {}
+        fx_TC m;
+    };
+    inline int fx_read_tch(const fx_TCH& h) { return h.m.x; }
+    "};
+    let rs = quote! {
+        let h = ffi::fx_TCH::new().within_unique_ptr();
+        moveit! {
+            let copied = autocxx::moveit::new::copy(&*h);
+        }
+        assert_eq!(ffi::fx_read_tch(&copied), autocxx::c_int(13));
+    };
+    run_test("", hdr, rs, &["fx_TC", "fx_TCH", "fx_read_tch"], &[]);
+}
+
+/// A `volatile` member is copied from a `const volatile` lvalue, which only
+/// `T(const volatile T&)` binds ([over.ics.rank]/3.2.6): a class holding one
+/// copies where that constructor is callable and not where it is deleted,
+/// whatever `T(const T&)` is ([class.copy.ctor]/10).
+#[test]
+fn test_volatile_member_copies_through_the_const_volatile_copy_constructor() {
+    let hdr = indoc! {"
+    struct fx_VD {
+        fx_VD() : x(3) {}
+        fx_VD(const fx_VD& o) : x(o.x + 10) {}
+        fx_VD(const volatile fx_VD&) = delete;
+        int x;
+    };
+    struct fx_VDH {
+        fx_VDH() {}
+        volatile fx_VD m;
+    };
+    struct fx_VU {
+        fx_VU() : x(3) {}
+        fx_VU(const fx_VU&) = delete;
+        fx_VU(const volatile fx_VU& o) : x(o.x + 20) {}
+        int x;
+    };
+    struct fx_VUH {
+        fx_VUH() {}
+        volatile fx_VU m;
+    };
+    inline int fx_read_vuh(const fx_VUH& h) { return h.m.x; }
+    "};
+    let rs = quote! {
+        let h = ffi::fx_VUH::new().within_unique_ptr();
+        moveit! {
+            let copied = autocxx::moveit::new::copy(&*h);
+        }
+        assert_eq!(ffi::fx_read_vuh(&copied), autocxx::c_int(23));
+        let _ = ffi::fx_VDH::new().within_unique_ptr();
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_VDH", "fx_VUH", "fx_read_vuh"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "impl autocxx::moveit::new::CopyNew for fx_VDH".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A `= default` move constructor which C++ defines as deleted takes no part
+/// in overload resolution ([class.copy.ctor]/10), so a class declaring one
+/// beside `T(const T&&)` moves through that, and so does a class holding one.
+///
+/// clang warns `-Wdefaulted-function-deleted` for that declaration, which is
+/// this test's subject, so it is turned off for that declaration and only for
+/// clang, as in `test_volatile_class_member_defaulted_copy_constructor_is_deleted`.
+#[test]
+fn test_deleted_defaulted_move_beside_const_rvalue_move_moves_through_that() {
+    let hdr = indoc! {"
+    struct fx_NM {
+        fx_NM() {}
+        fx_NM(fx_NM&&) = delete;
+        fx_NM(const fx_NM&) = delete;
+    };
+    #ifdef __clang__
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored \"-Wdefaulted-function-deleted\"
+    #endif
+    struct fx_DM {
+        fx_DM() : x(3) {}
+        fx_DM(fx_DM&&) = default;
+        fx_DM(const fx_DM&& o) : x(o.x + 20) {}
+        fx_NM n;
+        int x;
+    };
+    #ifdef __clang__
+    #pragma clang diagnostic pop
+    #endif
+    struct fx_DMH {
+        fx_DMH() {}
+        fx_DM m;
+    };
+    inline int fx_read_dm(const fx_DM& d) { return d.x; }
+    inline int fx_read_dmh(const fx_DMH& h) { return h.m.x; }
+    "};
+    let rs = quote! {
+        let d = ffi::fx_DM::new().within_unique_ptr();
+        moveit! {
+            let moved_d = autocxx::moveit::new::mov(d);
+        }
+        assert_eq!(ffi::fx_read_dm(&moved_d), autocxx::c_int(23));
+        let h = ffi::fx_DMH::new().within_unique_ptr();
+        moveit! {
+            let moved_h = autocxx::moveit::new::mov(h);
+        }
+        assert_eq!(ffi::fx_read_dmh(&moved_h), autocxx::c_int(23));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fx_DM", "fx_DMH", "fx_read_dm", "fx_read_dmh"],
+        &[],
+    );
+}
+
+/// Where the `T(const T&&)` overload resolution falls back on is not public,
+/// nothing outside the class moves one, and the deleted `= default` move
+/// constructor is no binding either.
+#[test]
+fn test_deleted_defaulted_move_beside_private_const_rvalue_move_is_no_move() {
+    let hdr = indoc! {"
+    struct fx_PNM {
+        fx_PNM() {}
+        fx_PNM(fx_PNM&&) = delete;
+        fx_PNM(const fx_PNM&) = delete;
+    };
+    #ifdef __clang__
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored \"-Wdefaulted-function-deleted\"
+    #endif
+    class fx_DMP {
+    public:
+        fx_DMP() : x(3) {}
+        fx_DMP(fx_DMP&&) = default;
+        int get() const { return x; }
+    private:
+        fx_DMP(const fx_DMP&& o) : x(o.x + 20) {}
+        fx_PNM n;
+        int x;
+    };
+    #ifdef __clang__
+    #pragma clang diagnostic pop
+    #endif
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_DMP::new().within_unique_ptr().get(), autocxx::c_int(3));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_DMP"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "impl autocxx::moveit::new::MoveNew for fx_DMP".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A class declaring `T(const T&)` beside `T(const volatile T&)` moves through
+/// `T(const T&)`, which an rvalue binds and `T(const volatile T&)` does not
+/// ([dcl.init.ref]/5), so it is an element `std::vector` can hold.
+#[test]
+fn test_class_declaring_both_const_copy_constructors_moves_through_the_const_one() {
+    let hdr = indoc! {"
+    #include <vector>
+    struct fx_TV {
+        fx_TV() : x(3) {}
+        fx_TV(const fx_TV& o) : x(o.x + 10) {}
+        fx_TV(const volatile fx_TV& o) : x(o.x + 20) {}
+        int x;
+    };
+    inline int fx_read_tv(const fx_TV& t) { return t.x; }
+    inline std::vector<fx_TV> fx_tv_vec() { return std::vector<fx_TV>(2); }
+    "};
+    let rs = quote! {
+        let t = ffi::fx_TV::new().within_unique_ptr();
+        assert_eq!(ffi::fx_read_tv(&t), autocxx::c_int(3));
+        let v = ffi::fx_tv_vec();
+        assert_eq!(v.len(), 2);
+    };
+    run_test("", hdr, rs, &["fx_TV", "fx_read_tv", "fx_tv_vec"], &[]);
+}
+
 /// The marker and the array layers alternate all the way down for a
 /// multidimensional array, because bindgen folds a const element type into the
 /// array's own constness as well as leaving it on the element. A walk which
