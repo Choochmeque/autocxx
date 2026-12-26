@@ -872,7 +872,7 @@ pub(crate) fn instantiation_spelling(typ: &TypePath) -> Option<String> {
 /// The C++ spelling of `typ` if it is a primitive bindgen writes as a Rust
 /// one.
 fn builtin_spelling(typ: &TypePath) -> Option<&'static str> {
-    const BUILTINS: [(&str, &str); 23] = [
+    const BUILTINS: [(&str, &str); 24] = [
         ("bool", "bool"),
         ("c_char", "char"),
         ("c_schar", "signed char"),
@@ -896,6 +896,7 @@ fn builtin_spelling(typ: &TypePath) -> Option<&'static str> {
         ("i64", "int64_t"),
         ("u64", "uint64_t"),
         ("usize", "size_t"),
+        ("isize", "ptrdiff_t"),
     ];
     let segments: Vec<String> = typ
         .path
