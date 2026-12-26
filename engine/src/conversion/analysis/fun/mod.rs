@@ -931,6 +931,8 @@ pub struct FnAnalyzer<'a> {
     force_wrapper_generation: bool,
     /// See [`BuildFacts::msvc_target`].
     msvc_target: bool,
+    /// See [`crate::cpp_standard::default_constructors_are_inherited`].
+    default_constructors_are_inherited: bool,
     parse_callback_results: &'a ParseCallbackResults,
     /// How many functions bindgen declared under each name, in each
     /// namespace and class.
@@ -972,6 +974,8 @@ pub struct BuildFacts {
     /// Whether the generated C++ is for an MSVC target. See
     /// [`crate::clang_target::generated_code_targets_msvc`].
     pub(crate) msvc_target: bool,
+    /// The value of `__cplusplus` the headers were parsed with, where known.
+    pub(crate) parse_cplusplus: Option<u32>,
 }
 
 /// What the bindgen mod says of callbacks beyond the functions which take or
@@ -1009,6 +1013,7 @@ impl<'a> FnAnalyzer<'a> {
         let BuildFacts {
             force_wrapper_generation,
             msvc_target,
+            parse_cplusplus,
         } = build;
         let Naming {
             concrete: concrete_names,
@@ -1152,6 +1157,11 @@ impl<'a> FnAnalyzer<'a> {
             operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
             msvc_target,
+            default_constructors_are_inherited:
+                crate::cpp_standard::default_constructors_are_inherited(
+                    parse_cplusplus,
+                    msvc_target,
+                ),
             parse_callback_results,
             operator_rust_names: HashMap::new(),
             withheld_operators: HashSet::new(),
@@ -10236,7 +10246,8 @@ impl<'a> FnAnalyzer<'a> {
             return;
         }
         let mut facts = ConstructorFacts {
-            constructors: reported_constructors(apis),
+            constructors: reported_constructors(apis, all_items_found),
+            declaring: classes_declaring_a_constructor(apis),
             spellings: cpp_spellings_of_classes(apis),
             templated: HashSet::new(),
             typedefs: typedef_targets(apis),
@@ -10275,9 +10286,13 @@ impl<'a> FnAnalyzer<'a> {
                 .filter_map(|base| facts.constructors.get(base))
                 .flatten()
                 .filter(|constructor| is_candidate(constructor.fun))
-                .map(|constructor| ReportedConstructor {
-                    fun: constructor.fun,
-                    inheritable: funs.iter().any(|fun| std::ptr::eq(*fun, constructor.fun)),
+                .map(|constructor| {
+                    let inherited = funs.iter().any(|fun| std::ptr::eq(*fun, constructor.fun));
+                    ReportedConstructor {
+                        fun: constructor.fun,
+                        inheritable: inherited && !is_default_constructor(constructor.fun),
+                        default_inheritable: inherited && is_default_constructor(constructor.fun),
+                    }
                 })
                 .collect();
             facts
@@ -10453,12 +10468,24 @@ impl<'a> FnAnalyzer<'a> {
                     .to_string(),
             );
         }
-        let eligible: Vec<_> = constructors
+        // A base's default constructor is inherited like any other since
+        // C++17 ([namespace.udecl]/3, P0136): see
+        // `cpp_standard::default_constructors_are_inherited` for where
+        // compilers apply it. It is hidden by the class's own: one it
+        // declares, or the one C++ declares for a class which declares no
+        // constructor ([class.default.ctor]/1, [namespace.udecl]/14).
+        let inherits_default =
+            self.default_constructors_are_inherited && facts.declaring.contains(class);
+        let mut eligible: Vec<_> = constructors
             .get(base)
             .into_iter()
             .flatten()
-            .filter(|constructor| constructor.inheritable)
+            .filter(|constructor| {
+                constructor.inheritable || (inherits_default && constructor.default_inheritable)
+            })
             .collect();
+        // Numbered after the others, so that inheriting it renames none of them.
+        eligible.sort_by_key(|constructor| constructor.default_inheritable);
         if !eligible.is_empty() {
             Ok(eligible)
         } else if constructors
@@ -12148,6 +12175,10 @@ fn using_declaration_reaches(declared: &str, name: &ApiName, fun: &FuncToConvert
 struct ReportedConstructor<'a> {
     fun: &'a FuncToConvert,
     inheritable: bool,
+    /// Whether this is a public default constructor taking no arguments,
+    /// which a class inherits only where it has no default constructor of
+    /// its own: see `ConstructorFacts::declaring`.
+    default_inheritable: bool,
 }
 
 /// What deciding which constructors a class inherits draws on.
@@ -12155,6 +12186,9 @@ struct ConstructorFacts<'f> {
     /// By class: its own constructors and those it inherits, as candidates
     /// for overload resolution, whether bound or not.
     constructors: HashMap<QualifiedName, Vec<ReportedConstructor<'f>>>,
+    /// The classes the header declares a constructor of, which keeps C++ from
+    /// declaring one a default constructor ([class.default.ctor]/1).
+    declaring: HashSet<QualifiedName>,
     spellings: HashMap<&'f QualifiedName, String>,
     /// The classes which inherit a constructor template.
     templated: HashSet<QualifiedName>,
@@ -12239,6 +12273,14 @@ const fn is_candidate(fun: &FuncToConvert) -> bool {
     )
 }
 
+/// Whether `fun` is a default constructor taking no arguments.
+fn is_default_constructor(fun: &FuncToConvert) -> bool {
+    matches!(
+        fun.facts.special_member,
+        Some(SpecialMemberKind::DefaultConstructor)
+    ) && fun.declared_parameters() == 0
+}
+
 /// Whether `fun` is a constructor a class may inherit and autocxx binds:
 /// one taking arguments, which a default constructor may if each has a
 /// default, other than a copy or move constructor.
@@ -12282,11 +12324,42 @@ fn tokens_mention(tokens: proc_macro2::TokenStream, names: &HashSet<String>) -> 
     })
 }
 
+/// The classes the header declares a constructor of. A copy or move
+/// constructor counts, and one autocxx synthesized does not: it stands for
+/// one C++ declares.
+fn classes_declaring_a_constructor(apis: &ApiVec<FnPrePhase1>) -> HashSet<QualifiedName> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function {
+                fun,
+                analysis:
+                    FnAnalysis {
+                        kind:
+                            FnKind::Method {
+                                impl_for,
+                                method_kind: MethodKind::Constructor { .. },
+                            }
+                            | FnKind::TraitMethod {
+                                impl_for,
+                                kind:
+                                    TraitMethodKind::CopyConstructor | TraitMethodKind::MoveConstructor,
+                                ..
+                            },
+                        ..
+                    },
+                ..
+            } if matches!(fun.provenance, Provenance::Bindgen) => Some(impl_for.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Every constructor in `apis`, by the class it constructs.
-fn reported_constructors(
-    apis: &ApiVec<FnPrePhase1>,
-) -> HashMap<QualifiedName, Vec<ReportedConstructor<'_>>> {
-    let mut constructors: HashMap<QualifiedName, Vec<ReportedConstructor<'_>>> = HashMap::new();
+fn reported_constructors<'a>(
+    apis: &'a ApiVec<FnPrePhase1>,
+    all_items_found: &HashMap<QualifiedName, ItemsFound>,
+) -> HashMap<QualifiedName, Vec<ReportedConstructor<'a>>> {
+    let mut constructors: HashMap<QualifiedName, Vec<ReportedConstructor<'a>>> = HashMap::new();
     for api in apis.iter() {
         if let Api::Function {
             fun,
@@ -12303,24 +12376,31 @@ fn reported_constructors(
             ..
         } = api
         {
-            constructors
-                .entry(impl_for.clone())
-                .or_default()
-                .push(ReportedConstructor {
+            constructors.entry(impl_for.clone()).or_default().push({
+                // A base off the allowlist has its constructors
+                // refused for that alone; the inherited ones are
+                // analyzed again on the class.
+                let bound = matches!(
+                    ignore_reason,
+                    Ok(())
+                        | Err(ConvertErrorWithContext(
+                            ConvertErrorFromCpp::MethodOfNonAllowlistedType,
+                            _
+                        ))
+                ) && matches!(fun.facts.cpp_vis, CppVisibility::Public);
+                ReportedConstructor {
                     fun,
-                    // A base off the allowlist has its constructors
-                    // refused for that alone; the inherited ones are
-                    // analyzed again on the class.
-                    inheritable: matches!(
-                        ignore_reason,
-                        Ok(())
-                            | Err(ConvertErrorWithContext(
-                                ConvertErrorFromCpp::MethodOfNonAllowlistedType,
-                                _
-                            ))
-                    ) && matches!(fun.facts.cpp_vis, CppVisibility::Public)
-                        && inheritable_kind(fun),
-                });
+                    inheritable: bound && inheritable_kind(fun),
+                    // Nor has that one been checked for being deleted, as
+                    // `B() = default;` is over a member it cannot give a
+                    // value.
+                    default_inheritable: bound
+                        && is_default_constructor(fun)
+                        && all_items_found
+                            .get(impl_for)
+                            .is_some_and(|found| found.default_constructor.callable_any()),
+                }
+            });
         }
     }
     constructors

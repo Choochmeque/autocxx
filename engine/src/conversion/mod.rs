@@ -544,6 +544,7 @@ impl<'a> BridgeConverter<'a> {
                     BuildFacts {
                         force_wrapper_generation: codegen_options.force_wrapper_gen,
                         msvc_target: self.msvc_target,
+                        parse_cplusplus: self.parse_cplusplus,
                     },
                     CallbackFacts {
                         named_function_types,

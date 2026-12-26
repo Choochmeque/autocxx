@@ -9,7 +9,7 @@
 //! The special member functions C++ declares, defaults or deletes for a
 //! class, and the bindings autocxx gives it for each.
 
-use crate::builder_modifiers::make_cpp20_adder;
+use crate::builder_modifiers::{make_cpp17_adder, make_cpp20_adder};
 use crate::code_checkers::{
     make_checks, make_checks_without_building, make_string_absence_finder, make_string_finder,
     CppMatcher,
@@ -1591,5 +1591,127 @@ fn test_copy_assignment_class_moves_by_copying_as_a_member_and_a_base() {
         },
         &["sm_CA", "sm_HoldsCA", "sm_DerivesCA", "sm_CAN", "sm_CAU"],
         &[],
+    );
+}
+
+/// With `using B::B;` a class which declares constructors of its own, and so
+/// gets no implicit default constructor, is default-constructed by the one
+/// it inherits ([namespace.udecl]/3, [class.inhctor.init]). That is C++17's
+/// rule (P0136R1): clang and GCC apply it to C++14 as well, MSVC keeps
+/// C++14's rule, which inherits no default constructor, so this compiles as
+/// C++17.
+#[test]
+fn test_inherited_default_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_B {
+            sm_B() : v(16) {}
+            explicit sm_B(uint32_t a) : v(a) {}
+            uint32_t v;
+        };
+        struct sm_Hide : sm_B {
+            using sm_B::sm_B;
+            explicit sm_Hide(uint32_t a, bool) : sm_B(a * 10) {}
+            uint32_t get() const { return v; }
+        };
+        struct sm_PB {
+            explicit sm_PB(uint32_t a) : v(a) {}
+            uint32_t v;
+        protected:
+            sm_PB() : v(0) {}
+        };
+        struct sm_HideP : sm_PB {
+            using sm_PB::sm_PB;
+            explicit sm_HideP(uint32_t a, bool) : sm_PB(a) {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_Hide::new2().within_unique_ptr().get(), 16);
+        },
+        directives_from_lists(&["sm_Hide", "sm_HideP"], &[], None),
+        make_cpp17_adder(),
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "sm_HideP_synthetic_inherited_ctor2".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A declared copy or move constructor keeps C++ from declaring a default
+/// constructor as any other constructor does ([class.default.ctor]/1), deleted
+/// or not, so a class declaring one alone inherits its base's.
+#[test]
+fn test_inherited_default_constructor_beside_a_copy_or_move_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_BD { sm_BD() : v(24) {} uint32_t v; };
+        struct sm_OnlyCopy : sm_BD { using sm_BD::sm_BD; sm_OnlyCopy(const sm_OnlyCopy&) = default; };
+        struct sm_OnlyMove : sm_BD { using sm_BD::sm_BD; sm_OnlyMove(sm_OnlyMove&&) = default; };
+        struct sm_NoCopy : sm_BD { using sm_BD::sm_BD; sm_NoCopy(const sm_NoCopy&) = delete; };
+        inline uint32_t sm_read_copy(const sm_OnlyCopy& b) { return b.v; }
+        inline uint32_t sm_read_move(const sm_OnlyMove& b) { return b.v; }
+        inline uint32_t sm_read_none(const sm_NoCopy& b) { return b.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sm_read_copy(&ffi::sm_OnlyCopy::new1().within_unique_ptr()), 24);
+            assert_eq!(ffi::sm_read_move(&ffi::sm_OnlyMove::new1().within_unique_ptr()), 24);
+            assert_eq!(ffi::sm_read_none(&ffi::sm_NoCopy::new1().within_unique_ptr()), 24);
+        },
+        directives_from_lists(
+            &[
+                "sm_OnlyCopy",
+                "sm_OnlyMove",
+                "sm_NoCopy",
+                "sm_read_copy",
+                "sm_read_move",
+                "sm_read_none",
+            ],
+            &[],
+            None,
+        ),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A base's `= default` default constructor is deleted where it cannot give
+/// a `const` member a value ([class.default.ctor]/2), and a class inherits
+/// nothing it can call from one. clang rightly warns of that declaration
+/// (`-Wdefaulted-function-deleted`), so the generated C++ is read and not
+/// built.
+#[test]
+fn test_no_inherited_default_constructor_where_the_base_deletes_it() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct sm_DelDef {
+            explicit sm_DelDef(uint32_t a) : value(a) {}
+            sm_DelDef() = default;
+            const uint32_t value;
+        };
+        struct sm_InhDelDef : sm_DelDef {
+            using sm_DelDef::sm_DelDef;
+            sm_InhDelDef(uint32_t a, bool) : sm_DelDef(a * 10) {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["sm_InhDelDef"], &[], None),
+        make_cpp17_adder(),
+        Some(make_checks_without_building(vec![Box::new(
+            CppMatcher::new(
+                &["::sm_InhDelDef(arg1, arg2)", "::sm_InhDelDef(arg1)"],
+                &["::sm_InhDelDef()"],
+            ),
+        )])),
+        None,
     );
 }
