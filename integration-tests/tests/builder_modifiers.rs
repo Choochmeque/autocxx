@@ -67,8 +67,42 @@ impl BuilderModifierFns for UnsignedCharAdder {
     }
 
     fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
-        let msvc = builder.try_get_compiler().is_ok_and(|c| c.is_like_msvc());
-        builder.flag(if msvc { "/J" } else { "-funsigned-char" })
+        let flag = if is_like_msvc(builder) {
+            "/J"
+        } else {
+            "-funsigned-char"
+        };
+        builder.flag(flag)
+    }
+}
+
+fn is_like_msvc(builder: &cc::Build) -> bool {
+    builder.try_get_compiler().is_ok_and(|c| c.is_like_msvc())
+}
+
+/// cl.exe follows the standard where its own rules differ, as clang and gcc
+/// always do. Below C++20 it otherwise reads `4294967295` as an
+/// `unsigned long`, the C90 rule, where [lex.icon] has a `long long`.
+pub fn make_conforming_msvc_adder() -> Option<BuilderModifier> {
+    Some(Box::new(ConformingMsvcAdder))
+}
+
+struct ConformingMsvcAdder;
+
+impl BuilderModifierFns for ConformingMsvcAdder {
+    fn modify_autocxx_builder<'a>(
+        &self,
+        builder: Builder<'a, TestBuilderContext>,
+    ) -> Builder<'a, TestBuilderContext> {
+        builder
+    }
+
+    fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+        if is_like_msvc(builder) {
+            builder.flag("/permissive-")
+        } else {
+            builder
+        }
     }
 }
 

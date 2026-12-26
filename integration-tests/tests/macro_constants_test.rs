@@ -8,8 +8,9 @@
 
 //! Integer constants `#define`d by the headers.
 
+use crate::builder_modifiers::make_conforming_msvc_adder;
 use crate::code_checkers::make_string_absence_finder;
-use autocxx_integration_tests::{run_test, run_test_ex};
+use autocxx_integration_tests::{directives_from_lists, run_test, run_test_ex};
 use indoc::indoc;
 use quote::quote;
 
@@ -95,7 +96,7 @@ fn test_macro_integer_expressions_have_their_cpp_values() {
         inline long long me_sign_bit() { return ME_SIGN_BIT; }
         inline long long me_lowest_long() { return ME_LOWEST_LONG; }
     "};
-    run_test(
+    run_test_ex(
         "",
         hdr,
         quote! {
@@ -119,47 +120,54 @@ fn test_macro_integer_expressions_have_their_cpp_values() {
             assert_eq!(u64::from(unsigned), u64::from(ffi::me_unsigned()));
             assert_eq!(ffi::ME_UNSIGNED_WRAPS as u64, u64::from(ffi::me_unsigned_wraps()));
             assert_eq!(ffi::ME_UNSIGNED_LONG as u64, u64::from(ffi::me_unsigned_long()));
+            assert_eq!(ffi::ME_DECIMAL_IS_WIDE, 4_294_967_296u64);
             assert_eq!(ffi::ME_DECIMAL_IS_WIDE as i64, i64::from(ffi::me_decimal_is_wide()));
             assert_eq!(ffi::ME_NEGATIVE as i64, i64::from(ffi::me_negative()));
             assert_eq!(ffi::ME_LOWEST as i64, i64::from(ffi::me_lowest()));
             assert_eq!(ffi::ME_SIGN_BIT as i64, i64::from(ffi::me_sign_bit()));
             assert_eq!(ffi::ME_LOWEST_LONG as i64, i64::from(ffi::me_lowest_long()));
         },
-        &[
-            "ME_TOP_BIT",
-            "ME_ALL_ONES",
-            "ME_ULONG_MAX",
-            "ME_ALIAS",
-            "ME_HALF",
-            "ME_SHIFTED",
-            "ME_REMAINDER",
-            "ME_SEPARATED",
-            "ME_UNSIGNED",
-            "ME_UNSIGNED_WRAPS",
-            "ME_DECIMAL_IS_WIDE",
-            "ME_UNSIGNED_LONG",
-            "ME_NEGATIVE",
-            "ME_LOWEST",
-            "ME_SIGN_BIT",
-            "ME_LOWEST_LONG",
-            "me_top_bit",
-            "me_all_ones",
-            "me_ulong_max",
-            "me_alias",
-            "me_half",
-            "me_shifted",
-            "me_remainder",
-            "me_separated",
-            "me_unsigned",
-            "me_unsigned_wraps",
-            "me_unsigned_long",
-            "me_decimal_is_wide",
-            "me_negative",
-            "me_lowest",
-            "me_sign_bit",
-            "me_lowest_long",
-        ],
-        &[],
+        directives_from_lists(
+            &[
+                "ME_TOP_BIT",
+                "ME_ALL_ONES",
+                "ME_ULONG_MAX",
+                "ME_ALIAS",
+                "ME_HALF",
+                "ME_SHIFTED",
+                "ME_REMAINDER",
+                "ME_SEPARATED",
+                "ME_UNSIGNED",
+                "ME_UNSIGNED_WRAPS",
+                "ME_DECIMAL_IS_WIDE",
+                "ME_UNSIGNED_LONG",
+                "ME_NEGATIVE",
+                "ME_LOWEST",
+                "ME_SIGN_BIT",
+                "ME_LOWEST_LONG",
+                "me_top_bit",
+                "me_all_ones",
+                "me_ulong_max",
+                "me_alias",
+                "me_half",
+                "me_shifted",
+                "me_remainder",
+                "me_separated",
+                "me_unsigned",
+                "me_unsigned_wraps",
+                "me_unsigned_long",
+                "me_decimal_is_wide",
+                "me_negative",
+                "me_lowest",
+                "me_sign_bit",
+                "me_lowest_long",
+            ],
+            &[],
+            None,
+        ),
+        make_conforming_msvc_adder(),
+        None,
+        None,
     );
 }
 

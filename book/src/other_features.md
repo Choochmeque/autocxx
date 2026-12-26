@@ -31,7 +31,9 @@ assert_eq!(ffi::VERSION, b"2.1\0");  // &[u8; 4], with its terminating NUL
 * An integer expression has the value C++ gives it. Its literals have the types
   their suffix, base and value give them, and an unsigned one wraps at its
   width: `(~0U)` is 4294967295, `(1 << 31)` is negative and `(1ULL << 63)` is
-  2<sup>63</sup>.
+  2<sup>63</sup>. Below C++20, `cl.exe` agrees on every literal only with
+  `/permissive-`: without it `4294967295` is an `unsigned long`, so
+  `(4294967295 + 1)` is 0 in your C++ and 4294967296 in Rust.
 * The constant's type comes from that value: `u32` where it fits and is not
   negative, `i32` where it is negative and fits, `u64` or `i64` where it needs
   the width. So a suffix such as `u` or `LL` widens no constant on its own.
