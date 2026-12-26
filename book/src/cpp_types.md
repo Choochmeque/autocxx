@@ -968,8 +968,12 @@ instantiation: `Range<std::set<Item>>`.
 
 Such a type is opaque. A function or method may take or return one by
 reference or through a pointer, so you can borrow one from C++ and hand it
-back to C++. A standard container among these iterates and has `len` and
-`is_empty` with no directive, as
+back to C++. A data member of one is the same type, so its accessor hands back
+what such a function takes, and a base class of one is named by every
+argument in the notes on the class deriving from it. A member written through
+an alias template which reorders the arguments of what it aliases is the
+specialization the alias names. A standard container among these iterates
+and has `len` and `is_empty` with no directive, as
 [Standard containers](iteration.md#standard-containers) lists. A set or
 multimap over a `bool`, integer or `std::string` key also has `contains`, and
 `count` and `get_all` where it may hold a key more than once, as
