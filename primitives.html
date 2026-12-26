@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-63d1dbd9.js";
+            window.path_to_searchindex_js = "searchindex-549a683d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -196,6 +196,9 @@ A <code>std::map</code> or <code>std::unordered_map</code> binds as a type of it
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
+<p>The fixed-width typedefs <code>int8_t</code> to <code>int64_t</code> and <code>uint8_t</code> to <code>uint64_t</code> bind as Rust’s
+own integers of that width: <code>int32_t</code> is <code>i32</code> and <code>uint64_t</code> is <code>u64</code>. The names <code>&lt;cstdint&gt;</code>
+puts in <code>std</code> are the same typedefs, so <code>std::int32_t</code> is <code>i32</code> too.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">inline int do_math(int a, int b) { return a+b; }
 </code></pre>
@@ -263,6 +266,14 @@ and on AArch64 Linux an IEEE binary128, and Rust has no type for either. A
 function whose signature mentions one is refused with an error saying that. A
 <code>long double</code> <em>field</em> is fine - those bytes are carried around, not passed
 between the languages - though a struct with one cannot be <code>generate_pod!</code>.</p>
+<h3 id="pointer-sized-integers"><a class="header" href="#pointer-sized-integers">Pointer-sized integers</a></h3>
+<p><code>size_t</code> and <code>uintptr_t</code> are Rust’s <code>usize</code>, and <code>ptrdiff_t</code>, <code>intptr_t</code> and
+the POSIX <code>ssize_t</code> are <code>isize</code>. Each is as wide as a pointer, as the Rust type
+is, on every target. <code>ssize_t</code> exists only where the C library declares it,
+which MSVC’s does not.</p>
+<p>On 32-bit Windows a pointer or reference to one of the signed ones does not
+compile: <code>cxx</code> spells <code>isize</code> as <code>SSIZE_T</code>, which is <code>long</code> there, while
+<code>ptrdiff_t</code> and <code>intptr_t</code> are <code>int</code>. Passing one by value works.</p>
 <h3 id="128-bit-integers"><a class="header" href="#128-bit-integers">128-bit integers</a></h3>
 <p>A C++ <code>__int128</code> is <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_i128.html"><code>c_i128</code></a>
 and an <code>unsigned __int128</code> is

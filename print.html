@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-63d1dbd9.js";
+            window.path_to_searchindex_js = "searchindex-549a683d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -1226,8 +1226,10 @@ between return types and parameters of other functions within <a href="https://d
 but not really enough to do anything else with these types yet<sup class="footnote-reference" id="fr-templated-1"><a href="#footnote-templated">1</a></sup>.</p>
 <p>An
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html"><code>instantiable!</code></a>
-directive naming one of them goes further: it gives the instantiation a <code>new()</code>
-and binds the member functions its class template declares, so that an
+directive naming one of them goes further: it gives the instantiation a <code>new()</code>,
+unless its class template declares other constructors and no default one or
+declares the default one deleted or not public, and binds the member functions
+its class template declares, so that an
 <code>ffi::Boba</code> can be made and asked to do things. <code>bindgen</code> tells <code>autocxx</code>
 nothing at all about a specialization, so that directive is you vouching for
 what it generates and your C++ compiler is the arbiter; see its documentation
@@ -1744,6 +1746,79 @@ constructors will not get a <code>make_unique</code> or <code>new</code> generat
 generating a <code>make_unique</code> or <code>CopyNew</code> or <code>MoveNew</code> for a type which permits
 the corresponding operations in C++, make sure the types of all bases and
 members are analyzed or implement it explicitly.</p>
+<p>A base or member which is an instantiation of a class template, such as
+<code>Wrapper&lt;int&gt;</code>, is analyzed as that instantiation. <code>autocxx</code> runs the same
+rules over the class template’s bases and members, with the arguments in place
+of the template’s parameters, and over the constructors, destructor and
+assignment operators the class template declares. A copy constructor of the
+class template whose parameter <code>autocxx</code> cannot read is taken to be <code>T(T&amp;)</code>,
+which copies no <code>const</code> object. A base of the class template which names one of
+its parameters, <code>B&lt;T&gt;</code>, is analyzed as the instantiation it becomes. This covers
+an instantiation of the primary template only.</p>
+<p>A constructor template counts as a constructor, so a class or class template
+which declares one has no implicit default constructor. One whose parameters
+all have defaults or are packs, as in <code>template &lt;class... T&gt; Widget(T&amp;&amp;...)</code>, is
+itself a default constructor and gives <code>new()</code>, unless it is deleted. Where
+something may constrain it, such as <code>std::enable_if_t</code>, a class still gets
+<code>new()</code> for your C++ compiler to check. Nothing is claimed for an instantiation
+of a class template.</p>
+<p>C++ compiles what a class template provides only when something uses it. The
+copy constructor <code>Wrapper(const Wrapper&amp; o) : value(o.value) {}</code> is there for
+<code>Wrapper&lt;T&gt;</code> whatever <code>T</code> is, and calling it is an error where <code>T</code> cannot be
+copied. <code>autocxx</code> cannot tell beforehand, so a class with a base or member of
+such a type does not get what would use:</p>
+<ul>
+<li>a constructor the class template writes out, not as <code>= default</code></li>
+<li>a default member initializer which depends on a template parameter, other than
+<code>{}</code> or <code>nullptr</code> for a pointer, which only the default constructor uses.</li>
+</ul>
+<p>Where the class template writes out its destructor, has a virtual member function
+which is not pure or computes the <code>noexcept</code> of a defaulted constructor or
+destructor, the class counts as holding something un-analyzed. You can write the
+constructor out in the class itself, where your C++ compiler checks it.</p>
+<p>C++ may also pick a constructor template such as <code>template &lt;class U&gt; Widget(U&amp;&amp;)</code>
+ahead of <code>Widget(const Widget&amp;)</code> for moving a <code>Widget</code>. Where that template is
+deleted or private, nothing which would move a <code>Widget</code> through its copy
+constructor gets <code>MoveNew</code>. Where <code>autocxx</code> cannot tell whether C++ picks it, a
+class still gets the <code>MoveNew</code> for your C++ compiler to check and nothing is
+claimed for an instantiation of a class template.</p>
+<p>A class holding or deriving from <code>Widget</code> moves it by that template too, so it
+gets no <code>MoveNew</code> unless the template is certain to take the <code>Widget</code> and is
+deleted or private. C++ then deletes the class’s own move constructor and moves
+the class by its copy constructor.</p>
+<p>These count as un-analyzed:</p>
+<ul>
+<li>An explicit or partial specialization. It declares members of its own, which
+<code>autocxx</code> does not see.</li>
+<li>An instantiation of a class template which has a constructor, the destructor or
+an <code>operator=</code> specialized for some arguments or declared with a <code>requires</code>
+clause. Its special members depend on the arguments.</li>
+<li>A class template with a base naming a parameter, where the base’s class
+template has an explicit or partial specialization anywhere or <code>bindgen</code>
+writes the base without part of what its arguments say, as it writes
+<code>B&lt;const T&gt;</code> and <code>B&lt;T *&gt;</code> as <code>B&lt;T&gt;</code>.</li>
+<li>A class template with a member naming a parameter in the arguments of another
+class template, as <code>B&lt;T&gt;</code> does. A member of type <code>T</code>, a pointer, an array of
+<code>T</code> or a standard type such as <code>std::unique_ptr&lt;T&gt;</code> is analyzed.</li>
+<li>An instantiation whose class template <code>bindgen</code> could only write as bytes,
+which is any with a non-type parameter.</li>
+<li>An instantiation with an argument the header only declares. The constructors
+C++ writes for it destroy its members and that can need the argument
+complete.</li>
+</ul>
+<p>A <code>std::vector</code> member can be copied where its element type can be: a pointer,
+a <code>std::vector</code> whose own element can be copied, or a type whose copy
+constructor <code>autocxx</code> found callable. C++ declares the vector’s copy
+constructor whatever the element, but calling it copies each element.</p>
+<p>A member or base which declares a copy constructor and no move constructor is
+moved by its copy constructor, so the class holding it still gets <code>MoveNew</code>. A
+base’s copy constructor serves where the derived class may call it, protected
+included. A class whose defaulted move constructor C++ defines as deleted,
+because a member or base cannot be moved, is moved by its copy constructor
+too: overload resolution ignores such a move constructor. Neither counts
+where the class being moved declares a constructor template which may take the
+object ahead of its copy constructor: a class holding or deriving from one gets
+no <code>MoveNew</code> through it.</p>
 <p>A <code>const</code> member with a default member initializer (<code>const int x = 5;</code>)
 keeps the default constructor which C++ would otherwise delete, and <code>autocxx</code>
 binds it. So does a <code>const</code> member of a class type which gives itself a value
@@ -1770,9 +1845,12 @@ constructors C++ would write for it too.</p>
 <p>A member whose type bindgen cannot represent is one <code>autocxx</code> cannot see
 inside. Which types those are depends on the standard library: with libc++
 they include <code>std::istringstream</code> and <code>std::atomic&lt;int&gt;</code>. An instantiation of a
-class template with a non-type parameter is one with any library. <code>autocxx</code>
-assumes such a member can be copied and moved, which is right for most
-standard containers but not for a stream or an atomic. The generated C++ asks the compiler before it copies or
+class template with a non-type parameter is one with any library. A
+<code>std::atomic</code> is known whatever its argument: C++ never copies or moves one, so
+a class holding one gets neither unless it writes a copy or move constructor of
+its own. For any other such member <code>autocxx</code> assumes
+it can be copied and moved, which is right for most standard containers but
+not for a stream. The generated C++ asks the compiler before it copies or
 moves the class, so where the assumption is wrong the build stops with a
 message such as <code>autocxx assumed Stream is copyable, as it does when it cannot see inside one of its members, and C++ says it is not</code>. For a copy or move
 constructor C++ declares implicitly, the message names the directive which
@@ -1964,9 +2042,16 @@ instantiation is described with <a href="#instantiation-bases-and-using-declarat
 <p><code>using Base::Base;</code> gives the class the constructors it inherits, as C++ does:
 each public constructor of <code>Base</code> taking arguments other than its copy and move
 constructors, numbered after the class’s own, whatever the access of the
-using-declaration itself; <code>autocxx</code> inherits none taking no arguments. A class
-inherits what its base inherited in turn, and the base may be named through an
-alias.</p>
+using-declaration itself. A public constructor of <code>Base</code> taking no arguments is
+inherited only where the class declares a constructor of its own, a copy or move
+constructor included: otherwise C++ declares the class an implicit default
+constructor, and that is the one used. One which C++ defines as deleted, as
+<code>Base() = default;</code> is over a <code>const</code> member with no value, is not inherited.
+That is C++17’s rule. clang and GCC apply it at earlier standards too, but MSVC
+does not, so for an MSVC target the default constructor is inherited only where
+the headers are parsed as C++17 or later, and the generated C++ must then be
+compiled at that standard as well. A class inherits what its base inherited in turn, and the base may be named
+through an alias.</p>
 <pre><code class="language-cpp">struct Base {
     Base();
     explicit Base(uint32_t a);
@@ -2456,6 +2541,9 @@ A <code>std::map</code> or <code>std::unordered_map</code> binds as a type of it
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
+<p>The fixed-width typedefs <code>int8_t</code> to <code>int64_t</code> and <code>uint8_t</code> to <code>uint64_t</code> bind as Rust’s
+own integers of that width: <code>int32_t</code> is <code>i32</code> and <code>uint64_t</code> is <code>u64</code>. The names <code>&lt;cstdint&gt;</code>
+puts in <code>std</code> are the same typedefs, so <code>std::int32_t</code> is <code>i32</code> too.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">inline int do_math(int a, int b) { return a+b; }
 </code></pre>
@@ -2523,6 +2611,14 @@ and on AArch64 Linux an IEEE binary128, and Rust has no type for either. A
 function whose signature mentions one is refused with an error saying that. A
 <code>long double</code> <em>field</em> is fine - those bytes are carried around, not passed
 between the languages - though a struct with one cannot be <code>generate_pod!</code>.</p>
+<h3 id="pointer-sized-integers"><a class="header" href="#pointer-sized-integers">Pointer-sized integers</a></h3>
+<p><code>size_t</code> and <code>uintptr_t</code> are Rust’s <code>usize</code>, and <code>ptrdiff_t</code>, <code>intptr_t</code> and
+the POSIX <code>ssize_t</code> are <code>isize</code>. Each is as wide as a pointer, as the Rust type
+is, on every target. <code>ssize_t</code> exists only where the C library declares it,
+which MSVC’s does not.</p>
+<p>On 32-bit Windows a pointer or reference to one of the signed ones does not
+compile: <code>cxx</code> spells <code>isize</code> as <code>SSIZE_T</code>, which is <code>long</code> there, while
+<code>ptrdiff_t</code> and <code>intptr_t</code> are <code>int</code>. Passing one by value works.</p>
 <h3 id="128-bit-integers"><a class="header" href="#128-bit-integers">128-bit integers</a></h3>
 <p>A C++ <code>__int128</code> is <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_i128.html"><code>c_i128</code></a>
 and an <code>unsigned __int128</code> is
@@ -7935,19 +8031,18 @@ constructors whose generated C++ could not compile, and says which member is
 responsible.</p>
 <p>The copy can be had back: declare a constructor on the member’s own type taking
 <code>const volatile M&amp;</code>, which is the one reference the source of a copy binds to.
-That constructor does not bring the move back with it. A move reads a <code>volatile M</code> <em>rvalue</em>, and an lvalue reference binds to an rvalue only where it is <code>const</code>
-and not <code>volatile</code>, so <code>M(const volatile M&amp;)</code> cannot take one.</p>
-<p><code>autocxx</code> withdraws the move in every case, which is more conservative than C++:
-a member type declaring <code>M(volatile M&amp;&amp;)</code>, or a constructor template which would
-accept the source, does keep the enclosing move constructor in C++, and neither
-is something <code>autocxx</code> can see. The reason for withdrawing anyway is that
-claiming the move is not the safe error. Writing <code>std::move</code> on a class whose
-move constructor C++ has deleted is not itself an error - a <em>defaulted</em> move
-constructor defined as deleted is skipped during overload resolution, and the
-copy constructor runs instead where the class has a usable one - so a wrongly
-claimed move compiles
-quietly, performs a copy, and stops compiling as soon as another member has no
-copy constructor to fall back on.</p>
+That constructor does not bring the move constructor back with it. A move reads
+a <code>volatile M</code> <em>rvalue</em>, and an lvalue reference binds to an rvalue only where it
+is <code>const</code> and not <code>volatile</code>, so <code>M(const volatile M&amp;)</code> cannot take one.</p>
+<p>The class can still be moved where it can be copied. A <em>defaulted</em> move
+constructor which C++ defines as deleted is skipped during overload resolution,
+so <code>std::move</code> on such a class runs its copy constructor and <code>autocxx</code> offers the
+move on the same terms. Where another member has no copy constructor there is
+nothing to fall back on and the class gets neither.</p>
+<p><code>autocxx</code> is more conservative than C++ in one case: a member type declaring
+<code>M(volatile M&amp;&amp;)</code>, or a constructor template which would accept the source, keeps
+the enclosing move constructor in C++, and neither is something <code>autocxx</code> can
+see.</p>
 <p><strong>Bound through a handle - a pointer or reference <em>to</em> something <code>volatile</code>.</strong>
 <code>volatile int*</code> and <code>volatile int&amp;</code> are where the qualifier is most often used
 in real headers, and they are the one position in which <em>Rust</em> performs the

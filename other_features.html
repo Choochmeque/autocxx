@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-63d1dbd9.js";
+            window.path_to_searchindex_js = "searchindex-549a683d.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-bdcc80dc.js"></script>
@@ -508,19 +508,18 @@ constructors whose generated C++ could not compile, and says which member is
 responsible.</p>
 <p>The copy can be had back: declare a constructor on the member’s own type taking
 <code>const volatile M&amp;</code>, which is the one reference the source of a copy binds to.
-That constructor does not bring the move back with it. A move reads a <code>volatile M</code> <em>rvalue</em>, and an lvalue reference binds to an rvalue only where it is <code>const</code>
-and not <code>volatile</code>, so <code>M(const volatile M&amp;)</code> cannot take one.</p>
-<p><code>autocxx</code> withdraws the move in every case, which is more conservative than C++:
-a member type declaring <code>M(volatile M&amp;&amp;)</code>, or a constructor template which would
-accept the source, does keep the enclosing move constructor in C++, and neither
-is something <code>autocxx</code> can see. The reason for withdrawing anyway is that
-claiming the move is not the safe error. Writing <code>std::move</code> on a class whose
-move constructor C++ has deleted is not itself an error - a <em>defaulted</em> move
-constructor defined as deleted is skipped during overload resolution, and the
-copy constructor runs instead where the class has a usable one - so a wrongly
-claimed move compiles
-quietly, performs a copy, and stops compiling as soon as another member has no
-copy constructor to fall back on.</p>
+That constructor does not bring the move constructor back with it. A move reads
+a <code>volatile M</code> <em>rvalue</em>, and an lvalue reference binds to an rvalue only where it
+is <code>const</code> and not <code>volatile</code>, so <code>M(const volatile M&amp;)</code> cannot take one.</p>
+<p>The class can still be moved where it can be copied. A <em>defaulted</em> move
+constructor which C++ defines as deleted is skipped during overload resolution,
+so <code>std::move</code> on such a class runs its copy constructor and <code>autocxx</code> offers the
+move on the same terms. Where another member has no copy constructor there is
+nothing to fall back on and the class gets neither.</p>
+<p><code>autocxx</code> is more conservative than C++ in one case: a member type declaring
+<code>M(volatile M&amp;&amp;)</code>, or a constructor template which would accept the source, keeps
+the enclosing move constructor in C++, and neither is something <code>autocxx</code> can
+see.</p>
 <p><strong>Bound through a handle - a pointer or reference <em>to</em> something <code>volatile</code>.</strong>
 <code>volatile int*</code> and <code>volatile int&amp;</code> are where the qualifier is most often used
 in real headers, and they are the one position in which <em>Rust</em> performs the
