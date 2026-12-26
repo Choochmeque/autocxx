@@ -71805,6 +71805,205 @@ fn test_type_named_through_a_using_declaration_inside_a_container() {
     );
 }
 
+/// A typedef named with the qualifier of the namespace which holds the
+/// using-declaration. From libclang 22 the type prints as it was written.
+#[test]
+fn test_typedefs_qualified_by_the_namespace_of_a_using_declaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        typedef std::string fx_Top;
+        namespace fx_outer {
+            typedef std::string fx_Str;
+            typedef std::vector<uint32_t> fx_Ints;
+        }
+        namespace fx_ns {
+            using std::string;
+            using ::fx_Top;
+            using fx_outer::fx_Str;
+            using fx_outer::fx_Ints;
+            inline uint32_t fx_plain_std(const string& s) { return uint32_t(s.size()); }
+            inline uint32_t fx_plain_top(const fx_Top& s) { return uint32_t(s.size()); }
+            inline uint32_t fx_plain_str(const fx_Str& s) { return uint32_t(s.size()); }
+            inline uint32_t fx_plain_ints(const fx_Ints& v) { return uint32_t(v.size()); }
+        }
+        namespace fx_alias = fx_ns;
+        inline uint32_t fx_take_std(const fx_ns::string& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_top(const fx_ns::fx_Top& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_str(fx_ns::fx_Str s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_aliased(const fx_alias::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_ints(const fx_ns::fx_Ints& v) { return v[1]; }
+        inline std::unique_ptr<fx_ns::fx_Ints> fx_give_ints() {
+            return std::unique_ptr<fx_ns::fx_Ints>(new fx_ns::fx_Ints{3, 4});
+        }
+        inline fx_ns::fx_Str fx_give_str() { return \"four\"; }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "hello");
+        assert_eq!(ffi::fx_take_std(&s), 5);
+        assert_eq!(ffi::fx_take_top(&s), 5);
+        assert_eq!(ffi::fx_take_str("hello"), 5);
+        assert_eq!(ffi::fx_take_aliased(&s), 5);
+        assert_eq!(ffi::fx_give_str().to_str(), Ok("four"));
+        assert_eq!(ffi::fx_take_ints(&ffi::fx_give_ints()), 4);
+        assert_eq!(ffi::fx_ns::fx_plain_std(&s), 5);
+        assert_eq!(ffi::fx_ns::fx_plain_top(&s), 5);
+        assert_eq!(ffi::fx_ns::fx_plain_str(&s), 5);
+        assert_eq!(ffi::fx_ns::fx_plain_ints(&ffi::fx_give_ints()), 2);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_take_std",
+            "fx_take_top",
+            "fx_take_str",
+            "fx_take_aliased",
+            "fx_take_ints",
+            "fx_give_ints",
+            "fx_give_str",
+            "fx_ns::fx_plain_std",
+            "fx_ns::fx_plain_top",
+            "fx_ns::fx_plain_str",
+            "fx_ns::fx_plain_ints",
+        ],
+        &[],
+    );
+}
+
+/// Every kind of scope a using-declaration can be in, named with it and
+/// without it: nested, inline and unnamed namespaces, a namespace reached
+/// through a using-directive and an `extern "C++"` block.
+#[test]
+fn test_typedefs_through_using_declarations_in_nested_inline_and_unnamed_namespaces() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace fx_outer { typedef std::string fx_Str; }
+        namespace fx_a {
+            namespace fx_deep { using fx_outer::fx_Str; }
+            inline namespace fx_v1 {
+                using fx_outer::fx_Str;
+                namespace fx_in { using fx_outer::fx_Str; }
+            }
+        }
+        namespace fx_b { namespace { using fx_outer::fx_Str; } }
+        namespace fx_c { extern \"C++\" { using fx_outer::fx_Str; } }
+        namespace fx_d { using namespace fx_c; }
+        namespace fx_e { using fx_c::fx_Str; }
+        inline uint32_t fx_nested(const fx_a::fx_deep::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_inline(const fx_a::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_inline_full(const fx_a::fx_v1::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_in_inline(const fx_a::fx_in::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_unnamed(const fx_b::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_linkage(const fx_c::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_directive(const fx_d::fx_Str& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_chained(const fx_e::fx_Str& s) { return uint32_t(s.size()); }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "hello");
+        assert_eq!(ffi::fx_nested(&s), 5);
+        assert_eq!(ffi::fx_inline(&s), 5);
+        assert_eq!(ffi::fx_inline_full(&s), 5);
+        assert_eq!(ffi::fx_in_inline(&s), 5);
+        assert_eq!(ffi::fx_unnamed(&s), 5);
+        assert_eq!(ffi::fx_linkage(&s), 5);
+        assert_eq!(ffi::fx_directive(&s), 5);
+        assert_eq!(ffi::fx_chained(&s), 5);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_nested",
+            "fx_inline",
+            "fx_inline_full",
+            "fx_in_inline",
+            "fx_unnamed",
+            "fx_linkage",
+            "fx_directive",
+            "fx_chained",
+        ],
+        &[],
+    );
+}
+
+/// Two typedefs of one name in a namespace and in an inline namespace in it,
+/// each using-declared where it is named.
+#[test]
+fn test_same_named_typedefs_through_using_declarations_in_two_inline_namespaces() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace fx_a { typedef std::string fx_Name; }
+        namespace fx_b { typedef std::string fx_Name; }
+        namespace fx_use {
+            inline namespace fx_v1 { using fx_a::fx_Name; }
+            inline namespace fx_v2 { using fx_b::fx_Name; }
+        }
+        inline uint32_t fx_take_a(const fx_use::fx_v1::fx_Name& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_b(const fx_use::fx_v2::fx_Name& s) { return uint32_t(s.size()) + 1; }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "hello");
+        assert_eq!(ffi::fx_take_a(&s), 5);
+        assert_eq!(ffi::fx_take_b(&s), 6);
+    };
+    run_test("", hdr, rs, &["fx_take_a", "fx_take_b"], &[]);
+}
+
+/// Two typedefs of one name and one type, each reached through a namespace of
+/// its own. The qualifier says which is meant.
+#[test]
+fn test_same_named_typedefs_through_using_declarations_of_two_namespaces() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace fx_a { typedef std::string fx_Name; }
+        namespace fx_b { typedef std::string fx_Name; }
+        namespace fx_use_a { using fx_a::fx_Name; }
+        namespace fx_use_b { using fx_b::fx_Name; }
+        inline uint32_t fx_take_a(const fx_use_a::fx_Name& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_b(const fx_use_b::fx_Name& s) { return uint32_t(s.size()) + 1; }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "hello");
+        assert_eq!(ffi::fx_take_a(&s), 5);
+        assert_eq!(ffi::fx_take_b(&s), 6);
+    };
+    run_test("", hdr, rs, &["fx_take_a", "fx_take_b"], &[]);
+}
+
+/// And two of one name and different types.
+#[test]
+fn test_same_named_typedefs_of_two_types_through_using_declarations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        namespace fx_a { typedef std::string fx_Name; }
+        namespace fx_b { typedef std::vector<uint32_t> fx_Name; }
+        namespace fx_use_a { using fx_a::fx_Name; }
+        namespace fx_use_b { using fx_b::fx_Name; }
+        inline uint32_t fx_take_a(const fx_use_a::fx_Name& s) { return uint32_t(s.size()); }
+        inline uint32_t fx_take_b(const fx_use_b::fx_Name& v) { return v[0]; }
+        inline std::unique_ptr<fx_use_b::fx_Name> fx_give_b() {
+            return std::unique_ptr<fx_use_b::fx_Name>(new fx_use_b::fx_Name{7});
+        }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "hello");
+        assert_eq!(ffi::fx_take_a(&s), 5);
+        assert_eq!(ffi::fx_take_b(&ffi::fx_give_b()), 7);
+    };
+    run_test("", hdr, rs, &["fx_take_a", "fx_take_b", "fx_give_b"], &[]);
+}
+
 /// A using-declared type as an array element in a struct field. This used to
 /// hold an array of the blob, and pinned that the refusal did not follow the
 /// element into the field; now the element is named, and what it pins is that

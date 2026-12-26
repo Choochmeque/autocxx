@@ -46,7 +46,10 @@ default = ["reproduction_case", "runtime"]
 build = ["cc"]
 nightly = []                                                           # for doc generation purposes only; used by docs.rs
 reproduction_case = ["serde_json", "autocxx-parser/reproduction_case"]
-# Forwarded to clang-sys, which the vendored bindgen links against.
+# Forwarded to clang-sys, which the vendored bindgen links against. Without
+# `runtime` libclang is linked, and a function newer than the oldest libclang
+# supported cannot be called. With libclang 22 two typedefs of one name and one
+# type, each used through a using-declaration, are then read as that type.
 runtime = ["clang-sys/runtime"]
 static = ["clang-sys/static"]
 
@@ -62,7 +65,7 @@ indoc = { workspace = true }
 # or above what that manifest asks for.
 bitflags = "2.4.0"
 cexpr = "0.6"
-clang-sys = { version = "1.1", features = ["clang_11_0"] } # 1.0 has no clang_11_0
+clang-sys = { version = "1.9.1", features = ["clang_20_0"] } # 1.8 has no clang_20_0
 rustc-hash = "2.1.0"
 itertools = { workspace = true }
 # Only to read BINDGEN_EXTRA_CLANG_ARGS exactly as bindgen reads it - see

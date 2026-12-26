@@ -1,0 +1,221 @@
+Subject: Resolve a using-declared type by the name libclang 22 prints
+
+`namespace ns { using std::string; }` followed by `void f(const ns::string&)`
+binds `f` with the type `ns::string` stands for up to libclang 21. From
+libclang 22 it does not: the type is read as its canonical
+`std::basic_string<...>`.
+
+Patch 32 resolves such a type through the name clang prints, since libclang
+answers `CXCursor_NoDeclFound` for its declaration. Up to libclang 21 an
+elaborated type wraps a node which prints as the declaration does,
+`std::string`. Libclang 22 has no such wrapper and prints the name as written,
+`ns::string`, which nothing was recorded under. A name written without a
+qualifier still matched.
+
+`clang_getTypePrettyPrinted` with the fully qualified policy writes the scope
+of the using-declaration in front of the name, with a namespace alias, a
+using-directive and an enclosing namespace resolved. Each using-declaration is
+now recorded under that name too, and a type which nothing wraps is looked up
+by it. The name tells two using-declarations of one name in two namespaces
+apart. The canonical declaration still has to agree.
+
+clang leaves out an inline namespace which is redundant, so a name is recorded
+with and without each of those, and one with every scope in it is preferred.
+
+A type with the wrapper is looked up as before.
+
+The printer needs libclang 20 and a libclang which is loaded at run time: a
+build which links libclang would not link against an older one. Such a build
+compares the last component of the name, so with libclang 22 two declarations
+of one name and one type stay unresolved, as every qualified name was.
+
+diff --git a/clang.rs b/clang.rs
+index b857954..6f7bf58 100644
+--- a/clang.rs
++++ b/clang.rs
+@@ -2529,6 +2529,42 @@ impl Type {
+         unsafe { clang_getFunctionTypeCallingConv(self.x) }
+     }
+ 
++    /// This type's name with the scope it was found in written out, the scope
++    /// of the using-declaration for a name introduced by one. A redundant
++    /// inline namespace is left out. `None` where libclang has no such
++    /// printer: before libclang 20, and where it is linked rather than loaded,
++    /// since an older one would not link.
++    #[cfg(feature = "runtime")]
++    pub(crate) fn scoped_spelling(&self, within: &Cursor) -> Option<String> {
++        if !clang_getTypePrettyPrinted::is_loaded() {
++            return None;
++        }
++        unsafe {
++            let policy = clang_getCursorPrintingPolicy(within.x);
++            clang_PrintingPolicy_setProperty(
++                policy,
++                CXPrintingPolicy_FullyQualifiedName,
++                1,
++            );
++            // Writes `(anonymous namespace)` for every target.
++            clang_PrintingPolicy_setProperty(
++                policy,
++                CXPrintingPolicy_MSVCFormatting,
++                0,
++            );
++            let printed =
++                cxstring_into_string(clang_getTypePrettyPrinted(self.x, policy));
++            clang_PrintingPolicy_dispose(policy);
++            Some(printed)
++        }
++    }
++
++    /// See the version for a loaded libclang.
++    #[cfg(not(feature = "runtime"))]
++    pub(crate) fn scoped_spelling(&self, _within: &Cursor) -> Option<String> {
++        None
++    }
++
+     /// For elaborated types (types which use `class`, `struct`, or `union` to
+     /// disambiguate types from local bindings), get the underlying type.
+     pub(crate) fn named(&self) -> Type {
+diff --git a/ir/context.rs b/ir/context.rs
+index bb74076..0e854f3 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -323,6 +323,31 @@ enum TypeKey {
+     Declaration(Cursor),
+ }
+ 
++/// The names [`clang::Type::scoped_spelling`] may give a type called `name`
++/// which `using` introduces. The first has every scope in it. The others leave
++/// out inline namespaces, as clang does where one is redundant.
++fn names_through_using_declaration(using: &Cursor, name: &str) -> Vec<String> {
++    let mut names = vec![name.to_owned()];
++    let mut scope = using.fallible_semantic_parent();
++    while let Some(parent) = scope {
++        if parent.kind() == clang_sys::CXCursor_Namespace {
++            let spelling = if parent.is_anonymous() {
++                "(anonymous namespace)".to_owned()
++            } else {
++                parent.spelling()
++            };
++            let mut within: Vec<_> =
++                names.iter().map(|name| format!("{spelling}::{name}")).collect();
++            if parent.is_inline_namespace() {
++                within.append(&mut names);
++            }
++            names = within;
++        }
++        scope = parent.fallible_semantic_parent();
++    }
++    names
++}
++
+ /// A type's name as clang prints it, without its own qualifiers, so that
+ /// `const fx_BU` and `fx_BU` are the one name.
+ ///
+@@ -332,7 +357,11 @@ enum TypeKey {
+ /// `restrict` is not among them - it qualifies a pointer, and a pointer is not
+ /// a name a using-declaration introduces.
+ fn unqualified_spelling(ty: &clang::Type) -> String {
+-    let mut name = ty.qualified_spelling();
++    without_qualifiers(ty, ty.qualified_spelling())
++}
++
++/// `name`, a spelling of `ty`, without the type's own qualifiers.
++fn without_qualifiers(ty: &clang::Type, mut name: String) -> String {
+     for (qualified, qualifier) in
+         [(ty.is_const(), "const"), (ty.is_volatile(), "volatile")]
+     {
+@@ -392,6 +421,11 @@ pub(crate) struct BindgenContext {
+     /// using-declaration was written with; see `using_declared_declaration`.
+     using_declared_types: HashMap<String, Vec<Cursor>>,
+ 
++    /// The same declarations by the names the using-declarations give them,
++    /// each with whether that is its name with every scope in it. From
++    /// libclang 22 a type is printed by such a name.
++    using_declared_names: HashMap<String, Vec<(Cursor, bool)>>,
++
+     /// A stack with the current type declarations and types we're parsing. This
+     /// is needed to avoid infinite recursion when parsing a type like:
+     ///
+@@ -751,6 +785,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             current_module: root_module_id,
+             semantic_parents: Default::default(),
+             using_declared_types: Default::default(),
++            using_declared_names: Default::default(),
+             currently_parsed_types: vec![],
+             macro_definitions: Vec::new(),
+             macro_definition_slots: Default::default(),
+@@ -2613,10 +2648,62 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                 if !entry.contains(&declaration) {
+                     entry.push(declaration);
+                 }
++                let names = names_through_using_declaration(
++                    using,
++                    &declaration.spelling(),
++                );
++                for (index, name) in names.into_iter().enumerate() {
++                    let entry = self.using_declared_names.entry(name).or_default();
++                    let named = (declaration, index == 0);
++                    if !entry.contains(&named) {
++                        entry.push(named);
++                    }
++                }
+             }
+         }
+     }
+ 
++    /// The declarations a using-declaration introduces by the name `named`
++    /// prints as, `named` being the type `ty` names.
++    fn using_declared_candidates(
++        &self,
++        ty: &clang::Type,
++        named: &clang::Type,
++    ) -> Vec<Cursor> {
++        let by_declaration = |name: &str| {
++            self.using_declared_types.get(name).cloned().unwrap_or_default()
++        };
++
++        // Up to libclang 21 an elaborated type wraps one which prints as the
++        // declaration's own name. From libclang 22 nothing wraps it and the
++        // type names itself, as it was written.
++        if ty.kind() == clang_sys::CXType_Elaborated || !ty.named().is_valid() {
++            return by_declaration(&unqualified_spelling(named));
++        }
++
++        let Some(printed) =
++            named.scoped_spelling(&self.translation_unit().cursor())
++        else {
++            // The scope as written may be an alias or relative to another, so
++            // only the name itself is compared.
++            let written = unqualified_spelling(named);
++            return by_declaration(
++                written.rsplit("::").next().unwrap_or(&written),
++            );
++        };
++        let Some(introduced) =
++            self.using_declared_names.get(&without_qualifiers(named, printed))
++        else {
++            return Vec::new();
++        };
++        let complete = introduced.iter().any(|(_, complete)| *complete);
++        introduced
++            .iter()
++            .filter(|(_, is_complete)| *is_complete == complete)
++            .map(|(declaration, _)| *declaration)
++            .collect()
++    }
++
+     /// The declaration a using-declaration made visible under the name this
+     /// type is written with.
+     ///
+@@ -2656,9 +2743,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         let named = ty.named();
+         let named = if named.is_valid() { named } else { *ty };
+ 
+-        let candidates = self
+-            .using_declared_types
+-            .get(&unqualified_spelling(&named))?;
++        let candidates = self.using_declared_candidates(ty, &named);
+ 
+         // Only a name which stands for a declared type is resolved, and the
+         // declaration is what says so. That is what a parameter written
