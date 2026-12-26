@@ -382,21 +382,20 @@ responsible.
 
 The copy can be had back: declare a constructor on the member's own type taking
 `const volatile M&`, which is the one reference the source of a copy binds to.
-That constructor does not bring the move back with it. A move reads a `volatile
-M` *rvalue*, and an lvalue reference binds to an rvalue only where it is `const`
-and not `volatile`, so `M(const volatile M&)` cannot take one.
+That constructor does not bring the move constructor back with it. A move reads
+a `volatile M` *rvalue*, and an lvalue reference binds to an rvalue only where it
+is `const` and not `volatile`, so `M(const volatile M&)` cannot take one.
 
-`autocxx` withdraws the move in every case, which is more conservative than C++:
-a member type declaring `M(volatile M&&)`, or a constructor template which would
-accept the source, does keep the enclosing move constructor in C++, and neither
-is something `autocxx` can see. The reason for withdrawing anyway is that
-claiming the move is not the safe error. Writing `std::move` on a class whose
-move constructor C++ has deleted is not itself an error - a *defaulted* move
-constructor defined as deleted is skipped during overload resolution, and the
-copy constructor runs instead where the class has a usable one - so a wrongly
-claimed move compiles
-quietly, performs a copy, and stops compiling as soon as another member has no
-copy constructor to fall back on.
+The class can still be moved where it can be copied. A *defaulted* move
+constructor which C++ defines as deleted is skipped during overload resolution,
+so `std::move` on such a class runs its copy constructor and `autocxx` offers the
+move on the same terms. Where another member has no copy constructor there is
+nothing to fall back on and the class gets neither.
+
+`autocxx` is more conservative than C++ in one case: a member type declaring
+`M(volatile M&&)`, or a constructor template which would accept the source, keeps
+the enclosing move constructor in C++, and neither is something `autocxx` can
+see.
 
 **Bound through a handle - a pointer or reference *to* something `volatile`.**
 `volatile int*` and `volatile int&` are where the qualifier is most often used

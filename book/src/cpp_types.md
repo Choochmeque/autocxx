@@ -1272,6 +1272,11 @@ constructor gets `MoveNew`. Where `autocxx` cannot tell whether C++ picks it, a
 class still gets the `MoveNew` for your C++ compiler to check and nothing is
 claimed for an instantiation of a class template.
 
+A class holding or deriving from `Widget` moves it by that template too, so it
+gets no `MoveNew` unless the template is certain to take the `Widget` and is
+deleted or private. C++ then deletes the class's own move constructor and moves
+the class by its copy constructor.
+
 These count as un-analyzed:
 
 * An explicit or partial specialization. It declares members of its own, which
@@ -1296,6 +1301,16 @@ A `std::vector` member can be copied where its element type can be: a pointer,
 a `std::vector` whose own element can be copied, or a type whose copy
 constructor `autocxx` found callable. C++ declares the vector's copy
 constructor whatever the element, but calling it copies each element.
+
+A member or base which declares a copy constructor and no move constructor is
+moved by its copy constructor, so the class holding it still gets `MoveNew`. A
+base's copy constructor serves where the derived class may call it, protected
+included. A class whose defaulted move constructor C++ defines as deleted,
+because a member or base cannot be moved, is moved by its copy constructor
+too: overload resolution ignores such a move constructor. Neither counts
+where the class being moved declares a constructor template which may take the
+object ahead of its copy constructor: a class holding or deriving from one gets
+no `MoveNew` through it.
 
 A `const` member with a default member initializer (`const int x = 5;`)
 keeps the default constructor which C++ would otherwise delete, and `autocxx`

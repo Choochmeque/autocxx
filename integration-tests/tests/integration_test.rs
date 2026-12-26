@@ -38107,14 +38107,17 @@ fn test_volatile_class_array_member_deletes_copy_and_move() {
 /// the member's class declared rather than refuse every `volatile` member of
 /// class type.
 ///
-/// The *move* is not rescued with it. A move reads a `volatile Inner` xvalue,
-/// and an lvalue reference binds to an rvalue only where it is const-qualified
-/// and not volatile-qualified ([dcl.init.ref]/5.2), so `Inner(const volatile
-/// Inner&)` does not take one, and C++ deletes this class's move constructor.
-/// See `test_volatile_class_member_move_is_not_rescued_by_the_copy` for why
-/// claiming it anyway would be worse than useless, and
+/// The move *constructor* is not rescued with it. A move reads a `volatile
+/// Inner` xvalue, and an lvalue reference binds to an rvalue only where it is
+/// const-qualified and not volatile-qualified ([dcl.init.ref]/5.2), so
+/// `Inner(const volatile Inner&)` does not take one, and C++ deletes this
+/// class's move constructor. A defaulted move constructor defined as deleted
+/// takes no part in overload resolution ([over.match.funcs.general]/9), so
+/// moving the class calls its copy constructor. See
+/// `test_volatile_class_member_move_is_not_rescued_by_the_copy` for a class
+/// which has none to call, and
 /// `test_volatile_class_member_conservative_where_cpp_keeps_more` for the
-/// spelling which does keep a move in C++ and is not looked for.
+/// spelling which keeps the move constructor in C++ and is not looked for.
 #[test]
 fn test_volatile_class_member_with_const_volatile_copy_constructor_keeps_the_copy() {
     let hdr = indoc! {"
@@ -38131,12 +38134,14 @@ fn test_volatile_class_member_with_const_volatile_copy_constructor_keeps_the_cop
         };
     "};
     let rs = quote! {
-        static_assertions::assert_impl_all!(ffi::Outer: autocxx::moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let outer = ffi::Outer::new().within_unique_ptr();
         assert_eq!(outer.plain(), 2);
-        moveit! { let copied = autocxx::moveit::new::copy(outer); }
-        assert_eq!(copied.plain(), 2);
+        moveit! {
+            let copied = autocxx::moveit::new::copy(outer);
+            let moved = autocxx::moveit::new::mov(copied);
+        }
+        assert_eq!(moved.plain(), 2);
     };
     run_test("", hdr, rs, &["Outer", "Inner"], &[]);
 }
@@ -38189,20 +38194,14 @@ fn test_unconverted_vector_of_shared_ptr_member_keeps_the_copy() {
     run_test("", hdr, rs, &["Owner"], &[]);
 }
 
-/// Why the move goes even where the copy is rescued, which is not obvious: C++
-/// deletes the enclosing move constructor, and a defaulted move constructor
-/// defined as deleted is excluded from overload resolution
-/// ([over.match.funcs.general]/9) rather than being an error to name. So where
-/// the class has a usable copy constructor, the `std::move` a synthesized move
-/// emits quietly resolves to it, and a class whose copy was rescued would
-/// appear to move while copying.
+/// A `volatile` member's `const volatile` copy constructor does not make the
+/// member itself movable. C++ deletes the enclosing move constructor, which
+/// overload resolution then ignores ([over.match.funcs.general]/9), so moving
+/// the class needs a copy constructor of the class and not only of that member.
 ///
-/// It is the mixed case which shows the cost. `Second` has a usable move
-/// constructor and a deleted copy, so `Mixed` has no copy constructor for that
-/// fallback to land on, and the placement new a synthesized move emits compiles
-/// under neither compiler: "call to implicitly-deleted copy constructor of
-/// 'Mixed'". A per-field fallback to the copy is therefore wrong, and the move
-/// is withdrawn for every `volatile` member of class type.
+/// `Second` has a usable move constructor and a deleted copy, so `Mixed` has no
+/// copy constructor to fall back on, and a synthesized move compiles under
+/// neither compiler: "call to implicitly-deleted copy constructor of 'Mixed'".
 #[test]
 fn test_volatile_class_member_move_is_not_rescued_by_the_copy() {
     let hdr = indoc! {"
@@ -38329,7 +38328,8 @@ fn test_volatile_std_array_member_is_not_rescued_by_its_element() {
 /// `M(const M&&)` where the class declared one, because a const xvalue binds to
 /// it; a `const volatile` one does not, that constructor dropping the other
 /// qualifier exactly as `M(const M&)` does. So both constructors go, and the
-/// `const volatile` source is the only thing which brings them back.
+/// `const volatile` source is the only thing which brings the copy back, and
+/// with it the move, which then calls that copy.
 #[test]
 fn test_const_volatile_class_member_is_answered_by_the_volatile_rule() {
     let hdr = indoc! {"
@@ -38343,7 +38343,7 @@ fn test_const_volatile_class_member_is_answered_by_the_volatile_rule() {
         struct Inner2 {
             uint32_t a;
             Inner2() : a(1) {}
-            Inner2(const volatile Inner2&) {}
+            Inner2(const volatile Inner2& other) : a(other.a + 1) {}
         };
         struct Outer {
             Outer() {}
@@ -38352,14 +38352,16 @@ fn test_const_volatile_class_member_is_answered_by_the_volatile_rule() {
         struct Rescued {
             Rescued() {}
             const volatile Inner2 inner;
+            uint32_t get() const { return inner.a; }
         };
     "};
     let rs = quote! {
         static_assertions::assert_not_impl_any!(ffi::Outer: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
-        static_assertions::assert_impl_all!(ffi::Rescued: autocxx::moveit::CopyNew);
-        static_assertions::assert_not_impl_any!(ffi::Rescued: autocxx::moveit::MoveNew);
+        static_assertions::assert_impl_all!(ffi::Rescued: autocxx::moveit::CopyNew, autocxx::moveit::MoveNew);
         let _ = ffi::Outer::new().within_unique_ptr();
-        let _ = ffi::Rescued::new().within_unique_ptr();
+        let rescued = ffi::Rescued::new().within_unique_ptr();
+        moveit! { let moved = autocxx::moveit::new::mov(rescued); }
+        assert_eq!(moved.get(), 2);
     };
     run_test_ex(
         "",
