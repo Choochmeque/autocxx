@@ -118,7 +118,7 @@ diffy = "0.5"
 env_logger = "0.11"
 indexmap = "2.11.4"
 indoc = "2.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 link-cplusplus = "1.0.9"
 # 0.4.14: earlier macros end in a `;` which rustc reports as a future error
 # where the vendored bindgen uses one as an expression.
